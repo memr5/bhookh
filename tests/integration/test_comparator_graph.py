@@ -1,0 +1,470 @@
+"""Integration tests for the LangGraph parallel fan-out/fan-in comparator workflow (US1-US4)."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+import httpx
+import pytest
+
+from bhookh.agent.graph import run_comparison
+from bhookh.agent.nodes import PlatformWorkerOutput, _classify_platform_exception
+from bhookh.auth.models import Platform
+from bhookh.auth.provider import AuthRequiredError
+from bhookh.models.comparison import (
+    CouponApplied,
+    FoodQuery,
+    LandedCostBreakdown,
+    MatchedItemLine,
+    PlatformQuote,
+    PlatformQuoteStatus,
+    QueryConstraints,
+    QueryIntent,
+    RequestedItem,
+)
+
+
+def _quote(
+    platform: Platform,
+    restaurant: str,
+    final_payable: str,
+    *,
+    item_name: str = "Chicken Biryani",
+    quantity: int = 1,
+    variant: str | None = "Full",
+    is_veg: bool = False,
+    missing_items: list[str] | None = None,
+    coupon_code: str | None = "BHOOKH50",
+    discount: str = "50.00",
+    eta: str = "25-30 mins",
+    rating: float = 4.4,
+) -> PlatformQuote:
+    return PlatformQuote(
+        platform=platform,
+        status=PlatformQuoteStatus.AVAILABLE,
+        restaurant_name=restaurant,
+        branch_locality="Koramangala",
+        rating=rating,
+        distance_km=2.4,
+        eta_minutes=eta,
+        items=[
+            MatchedItemLine(
+                requested_name=item_name,
+                platform_item_name=item_name,
+                quantity=quantity,
+                unit_price_inr=Decimal("320.00"),
+                variant=variant,
+                is_veg=is_veg,
+            )
+        ],
+        missing_items=missing_items or [],
+        cost=LandedCostBreakdown(
+            item_subtotal_inr=Decimal("320.00"),
+            packaging_fee_inr=Decimal("20.00"),
+            delivery_fee_inr=Decimal("30.00"),
+            platform_fee_inr=Decimal("10.00"),
+            taxes_gst_inr=Decimal("18.00"),
+            coupon=CouponApplied(code=coupon_code, discount_inr=Decimal(discount))
+            if coupon_code
+            else None,
+            final_payable_inr=Decimal(final_payable),
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_us1_specific_dish_comparison_parallel_fanout() -> None:
+    async def parser(raw: str) -> FoodQuery:
+        return FoodQuery(
+            raw_query=raw,
+            intent=QueryIntent.SPECIFIC_DISH,
+            restaurant_name="Meghana Foods",
+            items=[RequestedItem(name="Chicken Biryani", quantity=1)],
+        )
+
+    async def swiggy_fetch(p: Platform, q: FoodQuery, addr: str | None) -> PlatformWorkerOutput:
+        return PlatformWorkerOutput(
+            resolved_address_label=addr or "Home",
+            primary_quote=_quote(Platform.SWIGGY, "Meghana Foods - Koramangala", "348.00"),
+        )
+
+    async def zomato_fetch(p: Platform, q: FoodQuery, addr: str | None) -> PlatformWorkerOutput:
+        return PlatformWorkerOutput(
+            resolved_address_label=addr or "Home",
+            primary_quote=_quote(Platform.ZOMATO, "Meghana Foods", "372.00"),
+        )
+
+    res = await run_comparison(
+        "Chicken Biryani from Meghana Foods",
+        query_parser=parser,
+        swiggy_fetcher=swiggy_fetch,
+        zomato_fetcher=zomato_fetch,
+    )
+
+    assert res.read_only_refusal is None
+    assert res.resolved_address_label == "Home"
+    assert len(res.comparisons) == 1
+    comp = res.comparisons[0]
+    assert comp.cheaper_platform is Platform.SWIGGY
+    assert comp.savings_inr == Decimal("24.00")
+    assert comp.swiggy.cost is not None
+    assert comp.swiggy.cost.final_payable_inr == Decimal("348.00")
+    assert comp.zomato.cost is not None
+    assert comp.zomato.cost.final_payable_inr == Decimal("372.00")
+    assert "read-only" in res.disclaimer.lower()
+
+
+@pytest.mark.asyncio
+async def test_us1_order_attempt_short_circuits_without_calling_platforms() -> None:
+    called = False
+
+    async def should_not_be_called(
+        p: Platform, q: FoodQuery, addr: str | None
+    ) -> PlatformWorkerOutput:
+        nonlocal called
+        called = True
+        raise AssertionError("Platform worker must never run on ORDER_ATTEMPT")
+
+    res = await run_comparison(
+        "Order the Chicken Biryani from Meghana Foods on Swiggy now",
+        swiggy_fetcher=should_not_be_called,
+        zomato_fetcher=should_not_be_called,
+    )
+
+    assert called is False
+    assert res.query.intent is QueryIntent.ORDER_ATTEMPT
+    assert res.read_only_refusal is not None
+    assert "read-only" in res.read_only_refusal.lower()
+    assert res.comparisons == []
+
+
+@pytest.mark.asyncio
+async def test_us2_craving_discovery_filters_budget_dietary_and_labels_single_platform() -> None:
+    async def parser(raw: str) -> FoodQuery:
+        return FoodQuery(
+            raw_query=raw,
+            intent=QueryIntent.CRAVING_DISCOVERY,
+            items=[RequestedItem(name="Hyderabadi Biryani")],
+            constraints=QueryConstraints(
+                max_budget_inr=Decimal("350.00"),
+                dietary="veg",
+                cuisine="Hyderabadi",
+            ),
+        )
+
+    async def swiggy_fetch(p: Platform, q: FoodQuery, addr: str | None) -> PlatformWorkerOutput:
+        return PlatformWorkerOutput(
+            primary_quote=None,
+            candidates=[
+                _quote(
+                    Platform.SWIGGY,
+                    "Paradise Biryani",
+                    "310.00",
+                    item_name="Veg Biryani",
+                    is_veg=True,
+                ),
+                _quote(
+                    Platform.SWIGGY,
+                    "Expensive Place",
+                    "480.00",
+                    item_name="Veg Biryani",
+                    is_veg=True,
+                ),
+                _quote(
+                    Platform.SWIGGY,
+                    "Swiggy Exclusive",
+                    "295.00",
+                    item_name="Veg Biryani",
+                    is_veg=True,
+                ),
+            ],
+        )
+
+    async def zomato_fetch(p: Platform, q: FoodQuery, addr: str | None) -> PlatformWorkerOutput:
+        return PlatformWorkerOutput(
+            primary_quote=None,
+            candidates=[
+                _quote(
+                    Platform.ZOMATO,
+                    "Paradise Biryani - Koramangala",
+                    "335.00",
+                    item_name="Veg Biryani",
+                    is_veg=True,
+                ),
+                _quote(
+                    Platform.ZOMATO,
+                    "NonVeg Spot",
+                    "280.00",
+                    item_name="Chicken Biryani",
+                    is_veg=False,
+                ),
+            ],
+        )
+
+    res = await run_comparison(
+        "spicy veg Hyderabadi biryani under 350",
+        query_parser=parser,
+        swiggy_fetcher=swiggy_fetch,
+        zomato_fetcher=zomato_fetch,
+    )
+
+    # Paradise Biryani (cross-platform match) ranked first, then Swiggy Exclusive (single-platform)
+    # Expensive Place (>350) and NonVeg Spot (non-veg) filtered out
+    assert len(res.comparisons) == 2
+    assert res.comparisons[0].canonical_restaurant_name == "Paradise Biryani"
+    assert res.comparisons[0].cheaper_platform is Platform.SWIGGY
+    assert res.comparisons[0].savings_inr == Decimal("25.00")
+
+    assert res.comparisons[1].canonical_restaurant_name == "Swiggy Exclusive"
+    assert res.comparisons[1].zomato.status is PlatformQuoteStatus.NOT_LISTED
+
+
+@pytest.mark.asyncio
+async def test_us2_ambiguous_craving_triggers_clarification() -> None:
+    async def parser(raw: str) -> FoodQuery:
+        return FoodQuery(raw_query=raw, intent=QueryIntent.CRAVING_DISCOVERY)
+
+    async def empty_fetch(p: Platform, q: FoodQuery, addr: str | None) -> PlatformWorkerOutput:
+        return PlatformWorkerOutput(candidates=[])
+
+    res = await run_comparison(
+        "something good",
+        query_parser=parser,
+        swiggy_fetcher=empty_fetch,
+        zomato_fetcher=empty_fetch,
+    )
+    assert res.clarification_needed is True
+    assert res.clarification_question is not None
+
+
+@pytest.mark.asyncio
+async def test_us3_multi_item_meal_and_stockout_highlighting() -> None:
+    async def parser(raw: str) -> FoodQuery:
+        return FoodQuery(
+            raw_query=raw,
+            intent=QueryIntent.MULTI_ITEM_MEAL,
+            restaurant_name="Punjab Grill",
+            items=[
+                RequestedItem(name="Butter Chicken", quantity=1),
+                RequestedItem(name="Garlic Naan", quantity=2),
+                RequestedItem(name="Gulab Jamun", quantity=1),
+            ],
+        )
+
+    async def swiggy_fetch(p: Platform, q: FoodQuery, addr: str | None) -> PlatformWorkerOutput:
+        return PlatformWorkerOutput(
+            primary_quote=_quote(
+                Platform.SWIGGY, "Punjab Grill", "820.00", coupon_code="FEAST150", discount="150.00"
+            )
+        )
+
+    async def zomato_fetch(p: Platform, q: FoodQuery, addr: str | None) -> PlatformWorkerOutput:
+        return PlatformWorkerOutput(
+            primary_quote=_quote(
+                Platform.ZOMATO,
+                "Punjab Grill",
+                "710.00",
+                missing_items=["Gulab Jamun"],
+            )
+        )
+
+    res = await run_comparison(
+        "1 Butter Chicken, 2 Garlic Naan, 1 Gulab Jamun from Punjab Grill",
+        query_parser=parser,
+        swiggy_fetcher=swiggy_fetch,
+        zomato_fetcher=zomato_fetch,
+    )
+    comp = res.comparisons[0]
+    assert comp.cheaper_platform is None
+    assert comp.zomato.missing_items == ["Gulab Jamun"]
+    assert any("Gulab Jamun" in notice for notice in res.partial_availability_notices)
+
+
+@pytest.mark.asyncio
+async def test_us4_auth_required_degrades_gracefully_and_preserves_healthy_platform() -> None:
+    async def parser(raw: str) -> FoodQuery:
+        return FoodQuery(
+            raw_query=raw,
+            intent=QueryIntent.SPECIFIC_DISH,
+            restaurant_name="Truffles",
+            items=[RequestedItem(name="All American Cheese Burger")],
+        )
+
+    async def swiggy_fetch(p: Platform, q: FoodQuery, addr: str | None) -> PlatformWorkerOutput:
+        return PlatformWorkerOutput(
+            resolved_address_label=addr,
+            primary_quote=_quote(Platform.SWIGGY, "Truffles", "315.00"),
+        )
+
+    async def zomato_expired(p: Platform, q: FoodQuery, addr: str | None) -> PlatformWorkerOutput:
+        raise AuthRequiredError("Zomato session expired")
+
+    res = await run_comparison(
+        "Burgers from Truffles",
+        address_override="Work",
+        query_parser=parser,
+        swiggy_fetcher=swiggy_fetch,
+        zomato_fetcher=zomato_expired,
+    )
+
+    assert res.resolved_address_label == "Work"
+    comp = res.comparisons[0]
+    assert comp.swiggy.status is PlatformQuoteStatus.AVAILABLE
+    assert comp.swiggy.cost is not None
+    assert comp.swiggy.cost.final_payable_inr == Decimal("315.00")
+    assert comp.zomato.status is PlatformQuoteStatus.AUTH_REQUIRED
+    assert any("bhookh auth login zomato" in n for n in res.partial_availability_notices)
+
+
+@pytest.mark.asyncio
+async def test_us4_ambiguous_address_returns_clarification_question() -> None:
+    async def parser(raw: str) -> FoodQuery:
+        return FoodQuery(
+            raw_query=raw,
+            intent=QueryIntent.SPECIFIC_DISH,
+            restaurant_name="Meghana Foods",
+            items=[RequestedItem(name="Chicken Biryani")],
+        )
+
+    async def swiggy_ambiguous(p: Platform, q: FoodQuery, addr: str | None) -> PlatformWorkerOutput:
+        return PlatformWorkerOutput(
+            address_clarification=(
+                "Multiple saved addresses match 'Friends and Family': "
+                "Friends and Family — Lodha Belmondo, Friends and Family — Prestige Shantiniketan."
+            )
+        )
+
+    async def zomato_ok(p: Platform, q: FoodQuery, addr: str | None) -> PlatformWorkerOutput:
+        return PlatformWorkerOutput(
+            resolved_address_label="Home — Lodha Belmondo",
+            primary_quote=_quote(Platform.ZOMATO, "Meghana Foods", "350.00"),
+        )
+
+    res = await run_comparison(
+        "Chicken Biryani from Meghana Foods",
+        address_override="Friends and Family",
+        query_parser=parser,
+        swiggy_fetcher=swiggy_ambiguous,
+        zomato_fetcher=zomato_ok,
+    )
+
+    assert res.clarification_needed is True
+    assert res.clarification_question is not None
+    assert "Lodha Belmondo" in res.clarification_question
+    assert "Prestige Shantiniketan" in res.clarification_question
+    assert res.comparisons == []
+
+
+@pytest.mark.asyncio
+async def test_us4_per_platform_resolved_addresses_tracked_separately() -> None:
+    async def parser(raw: str) -> FoodQuery:
+        return FoodQuery(
+            raw_query=raw,
+            intent=QueryIntent.SPECIFIC_DISH,
+            restaurant_name="Meghana Foods",
+            items=[RequestedItem(name="Chicken Biryani")],
+        )
+
+    async def swiggy_fetch(p: Platform, q: FoodQuery, addr: str | None) -> PlatformWorkerOutput:
+        return PlatformWorkerOutput(
+            resolved_address_label="Home — Lodha Belmondo",
+            primary_quote=_quote(Platform.SWIGGY, "Meghana Foods", "340.00"),
+        )
+
+    async def zomato_fetch(p: Platform, q: FoodQuery, addr: str | None) -> PlatformWorkerOutput:
+        return PlatformWorkerOutput(
+            resolved_address_label="Other — Lodha Belmondo",
+            primary_quote=_quote(Platform.ZOMATO, "Meghana Foods", "360.00"),
+        )
+
+    res = await run_comparison(
+        "Chicken Biryani from Meghana Foods",
+        address_override="Lodha Belmondo",
+        query_parser=parser,
+        swiggy_fetcher=swiggy_fetch,
+        zomato_fetcher=zomato_fetch,
+    )
+
+    assert res.resolved_addresses == {
+        Platform.SWIGGY: "Home — Lodha Belmondo",
+        Platform.ZOMATO: "Other — Lodha Belmondo",
+    }
+    assert res.comparisons[0].cheaper_platform is Platform.SWIGGY
+
+
+def test_classify_platform_exception_unwraps_nested_exception_groups() -> None:
+    auth_group = ExceptionGroup(
+        "unhandled errors in a TaskGroup (1 sub-exception)",
+        [
+            ExceptionGroup(
+                "nested TaskGroup",
+                [AuthRequiredError("Not authenticated with swiggy")],
+            )
+        ],
+    )
+    auth_quote = _classify_platform_exception(Platform.SWIGGY, auth_group)
+    assert auth_quote.status is PlatformQuoteStatus.AUTH_REQUIRED
+    assert auth_quote.status_reason is not None
+    assert "bhookh auth login swiggy" in auth_quote.status_reason
+    assert "TaskGroup" not in auth_quote.status_reason
+
+    req = httpx.Request("POST", "https://mcp.swiggy.com/food")
+    resp = httpx.Response(401, request=req)
+    http_401_group = BaseExceptionGroup(
+        "unhandled errors in a TaskGroup (1 sub-exception)",
+        [httpx.HTTPStatusError("Unauthorized", request=req, response=resp)],
+    )
+    http_401_quote = _classify_platform_exception(Platform.SWIGGY, http_401_group)
+    assert http_401_quote.status is PlatformQuoteStatus.AUTH_REQUIRED
+    assert http_401_quote.status_reason is not None
+    assert "401" in http_401_quote.status_reason
+    assert "TaskGroup" not in http_401_quote.status_reason
+
+    root_err_group = ExceptionGroup(
+        "unhandled errors in a TaskGroup (1 sub-exception)",
+        [ValueError("upstream menu endpoint returned 503")],
+    )
+    err_quote = _classify_platform_exception(Platform.SWIGGY, root_err_group)
+    assert err_quote.status is PlatformQuoteStatus.PLATFORM_ERROR
+    assert err_quote.status_reason is not None
+    assert "upstream menu endpoint returned 503" in err_quote.status_reason
+    assert "TaskGroup" not in err_quote.status_reason
+
+
+@pytest.mark.asyncio
+async def test_us4_taskgroup_exception_group_surfaces_root_cause_in_graph() -> None:
+    async def parser(raw: str) -> FoodQuery:
+        return FoodQuery(
+            raw_query=raw,
+            intent=QueryIntent.SPECIFIC_DISH,
+            restaurant_name="Subway",
+            items=[RequestedItem(name="BMT")],
+        )
+
+    async def swiggy_taskgroup_fail(
+        p: Platform, q: FoodQuery, addr: str | None
+    ) -> PlatformWorkerOutput:
+        raise ExceptionGroup(
+            "unhandled errors in a TaskGroup (1 sub-exception)",
+            [RuntimeError("Swiggy MCP connection reset")],
+        )
+
+    async def zomato_ok(p: Platform, q: FoodQuery, addr: str | None) -> PlatformWorkerOutput:
+        return PlatformWorkerOutput(
+            resolved_address_label="Home",
+            primary_quote=_quote(Platform.ZOMATO, "Subway", "310.00", item_name="Italian BMT"),
+        )
+
+    res = await run_comparison(
+        "I want to eat a BMT from Subway",
+        query_parser=parser,
+        swiggy_fetcher=swiggy_taskgroup_fail,
+        zomato_fetcher=zomato_ok,
+    )
+
+    comp = res.comparisons[0]
+    assert comp.zomato.status is PlatformQuoteStatus.AVAILABLE
+    assert comp.swiggy.status is PlatformQuoteStatus.PLATFORM_ERROR
+    assert comp.swiggy.status_reason is not None
+    assert "Swiggy MCP connection reset" in comp.swiggy.status_reason
+    assert "TaskGroup" not in comp.swiggy.status_reason
