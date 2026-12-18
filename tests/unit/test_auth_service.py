@@ -157,3 +157,105 @@ async def test_auth_login_unwraps_taskgroup_429_callback_and_redirect_errors(
     assert res_redir.status is AuthStatus.REDIRECT_REJECTED
     assert res_redir.detail is not None
     assert "--redirect-uri" in res_redir.detail
+
+
+def test_core_auth_modules_are_ui_agnostic() -> None:
+    import ast
+
+    for rel_path in ("src/bhookh/auth/provider.py", "src/bhookh/auth/service.py"):
+        tree = ast.parse(Path(rel_path).read_text(encoding="utf-8"))
+        imported_modules: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported_modules.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported_modules.add(node.module)
+        assert not any(
+            mod == "bhookh.cli" or mod.startswith("bhookh.cli.") or mod.startswith("rich")
+            for mod in imported_modules
+        ), f"{rel_path} must not import CLI or Rich modules: {sorted(imported_modules)}"
+
+
+@pytest.mark.asyncio
+async def test_auth_refresh_reports_429_rate_limit(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    settings = BhookhSettings(config_dir=tmp_path)
+    storage = FileTokenStorage(
+        platform=Platform.SWIGGY,
+        server_url="https://mcp.swiggy.com/food",
+        tokens_path=settings.tokens_path,
+        redirect_uri_used="http://127.0.0.1:8765/callback",
+    )
+    await storage.set_tokens(
+        OAuthToken(access_token="tok-123", refresh_token="ref-456", token_type="Bearer")
+    )
+
+    class _FakeAsyncClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> _FakeAsyncClient:
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def get(self, url: str) -> httpx.Response:
+            return httpx.Response(
+                200,
+                json={"token_endpoint": "https://mcp.swiggy.com/oauth/token"},
+                request=httpx.Request("GET", url),
+            )
+
+        async def post(self, url: str, data: dict[str, str]) -> httpx.Response:
+            return httpx.Response(429, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr("bhookh.auth.service.httpx.AsyncClient", _FakeAsyncClient)
+
+    service = AuthService(settings=settings)
+    report = await service.refresh(Platform.SWIGGY)
+    assert report.status is AuthStatus.UNREACHABLE
+    assert report.detail is not None
+    assert "429" in report.detail
+    assert "Rate limited" in report.detail
+
+
+@pytest.mark.asyncio
+async def test_auth_logout_suppresses_http_error_but_not_unexpected_bugs(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    settings = await _seed_swiggy_token(tmp_path)
+
+    class _HttpErrorClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> _HttpErrorClient:
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def post(self, url: str, headers: dict[str, str]) -> httpx.Response:
+            raise httpx.ConnectError("offline", request=httpx.Request("POST", url))
+
+    monkeypatch.setattr("bhookh.auth.service.httpx.AsyncClient", _HttpErrorClient)
+    service = AuthService(settings=settings)
+    report = await service.logout(Platform.SWIGGY)
+    assert report.status is AuthStatus.NOT_CONFIGURED
+    assert report.detail == "Local credentials cleared."
+
+    # Re-seed and verify non-HTTP programming errors are NOT silently swallowed
+    settings = await _seed_swiggy_token(tmp_path)
+
+    class _BuggyClient(_HttpErrorClient):
+        async def post(self, url: str, headers: dict[str, str]) -> httpx.Response:
+            msg = "unexpected bug"
+            raise RuntimeError(msg)
+
+    monkeypatch.setattr("bhookh.auth.service.httpx.AsyncClient", _BuggyClient)
+    with pytest.raises(RuntimeError, match="unexpected bug"):
+        await service.logout(Platform.SWIGGY)

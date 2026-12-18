@@ -1,4 +1,4 @@
-"""Factory for ``mcp.client.auth.OAuthClientProvider`` with clickable terminal UX."""
+"""Factory for ``mcp.client.auth.OAuthClientProvider``."""
 
 from __future__ import annotations
 
@@ -9,11 +9,9 @@ from collections.abc import Awaitable, Callable
 from mcp.client.auth import OAuthClientProvider
 from mcp.shared.auth import OAuthClientMetadata
 from pydantic import AnyUrl
-from rich.console import Console
 
 from bhookh.auth.models import Platform, PlatformEndpointConfig
 from bhookh.auth.storage import FileTokenStorage
-from bhookh.cli.render import render_oauth_link
 
 AuthUrlCallback = Callable[[str], None]
 CallbackHandler = Callable[[], Awaitable[tuple[str, str | None]]]
@@ -32,7 +30,6 @@ def build_oauth_provider(
     open_browser: bool = True,
     callback_handler: CallbackHandler | None = None,
     on_auth_url: AuthUrlCallback | None = None,
-    console: Console | None = None,
     interactive: bool = True,
     timeout: float = 300.0,
 ) -> OAuthClientProvider:
@@ -43,10 +40,9 @@ def build_oauth_provider(
         endpoint_config: Endpoint configuration with MCP URL and scopes.
         storage: Token storage adapter backed by ``tokens.json``.
         redirect_uri: OAuth redirect URI registered via RFC 7591 DCR.
-        open_browser: Whether to call ``webbrowser.open`` in addition to printing the link.
+        open_browser: Whether to call ``webbrowser.open`` in addition to invoking ``on_auth_url``.
         callback_handler: Async callable returning ``(authorization_code, state)``.
-        on_auth_url: Optional custom hook invoked with the authorization URL instead of Rich output.
-        console: Optional Rich ``Console`` used when printing the clickable authorization link.
+        on_auth_url: Optional callback invoked with the authorization URL for presentation.
         interactive: If ``False``, raises ``AuthRequiredError`` instead of initiating browser login.
         timeout: Timeout in seconds for OAuth network operations.
 
@@ -68,8 +64,6 @@ def build_oauth_provider(
             raise AuthRequiredError(msg)
         if on_auth_url is not None:
             on_auth_url(authorization_url)
-        else:
-            render_oauth_link(platform, authorization_url, console=console)
         if open_browser:
             await asyncio.to_thread(webbrowser.open, authorization_url)
 

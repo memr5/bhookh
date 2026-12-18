@@ -12,7 +12,7 @@ from rich.console import Console
 
 from bhookh.auth.models import AuthStatus, Platform
 from bhookh.auth.service import AuthService
-from bhookh.cli.render import render_auth_reports, render_saved_addresses
+from bhookh.cli.render import render_auth_reports, render_oauth_link, render_saved_addresses
 
 auth_app = typer.Typer(
     name="auth",
@@ -45,16 +45,13 @@ def _resolve_platforms(target: PlatformTarget) -> list[Platform]:
     return [Platform.SWIGGY, Platform.ZOMATO]
 
 
-def get_auth_service(console: Console | None = None) -> AuthService:
+def get_auth_service() -> AuthService:
     """Create an ``AuthService`` instance for CLI handlers.
-
-    Args:
-        console: Optional Rich ``Console`` instance.
 
     Returns:
         Configured ``AuthService`` instance.
     """
-    return AuthService(console=console)
+    return AuthService()
 
 
 @auth_app.command("login")
@@ -115,7 +112,7 @@ def login_command(
         typer.Exit: With code 1 if any requested platform fails authentication.
     """
     console = Console()
-    service = get_auth_service(console=console)
+    service = get_auth_service()
     targets = _resolve_platforms(platform)
 
     async def _run() -> list:
@@ -128,6 +125,7 @@ def login_command(
                 manual=manual,
                 port=port,
                 skip_verify=skip_verify,
+                on_auth_url=lambda url, p=target: render_oauth_link(p, url, console=console),
             )
             results.append(report)
         return results
@@ -166,7 +164,7 @@ def status_command(
         typer.Exit: With code 1 if either platform is not connected.
     """
     console = Console()
-    service = get_auth_service(console=console)
+    service = get_auth_service()
     reports = asyncio.run(service.status(offline=offline))
 
     if as_json:
@@ -195,7 +193,7 @@ def refresh_command(
         typer.Exit: With code 1 if any requested platform fails to refresh.
     """
     console = Console()
-    service = get_auth_service(console=console)
+    service = get_auth_service()
     targets = _resolve_platforms(platform)
 
     async def _run() -> list:
@@ -221,7 +219,7 @@ def logout_command(
         platform: Target platform(s) to disconnect.
     """
     console = Console()
-    service = get_auth_service(console=console)
+    service = get_auth_service()
     targets = _resolve_platforms(platform)
 
     async def _run() -> list:
@@ -254,7 +252,7 @@ def addresses_command(
         typer.Exit: With code 1 if no requested platform returned saved addresses.
     """
     console = Console()
-    service = get_auth_service(console=console)
+    service = get_auth_service()
     targets = _resolve_platforms(platform)
     reports = asyncio.run(service.status(platforms=targets, offline=False))
 

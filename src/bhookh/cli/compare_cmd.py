@@ -10,7 +10,6 @@ import typer
 from rich.console import Console
 
 from bhookh.agent.graph import run_comparison
-from bhookh.auth.models import AuthStatus
 from bhookh.auth.service import AuthService
 from bhookh.cli.render import (
     render_auth_reports,
@@ -37,17 +36,6 @@ async def _execute_comparison(
         Structured ``ComparisonResult``.
     """
     return await run_comparison(query, address_override=address, model_name=model)
-
-
-def _check_any_platform_authenticated() -> bool:
-    """Check offline token store to verify at least one platform is configured.
-
-    Returns:
-        ``True`` if at least one platform has stored credentials.
-    """
-    service = AuthService()
-    reports = asyncio.run(service.status(offline=True))
-    return any(r.status is AuthStatus.CONNECTED for r in reports)
 
 
 def compare_command(
@@ -96,6 +84,7 @@ def compare_command(
     console = Console()
     try:
         result = asyncio.run(_execute_comparison(query, address=address, model=model))
+    # Top-level CLI boundary: surface unexpected workflow/LLM errors cleanly without a raw traceback.
     except Exception as exc:
         console.print(f"[bold red]Comparison failed:[/bold red] {exc}")
         raise typer.Exit(code=1) from exc
@@ -158,7 +147,7 @@ def chat_command(
             console.print("Goodbye!")
             break
         if raw.lower() == "/auth":
-            reports = asyncio.run(AuthService(console=console).status(offline=False))
+            reports = asyncio.run(AuthService().status(offline=False))
             render_auth_reports(reports, console=console)
             continue
         if raw.lower().startswith("/address"):
@@ -168,8 +157,9 @@ def chat_command(
                     f"Current address override: {current_address or '(platform default)'}"
                 )
                 try:
-                    reports = asyncio.run(AuthService(console=console).status(offline=False))
+                    reports = asyncio.run(AuthService().status(offline=False))
                     render_saved_addresses(reports, console=console)
+                # Keep the interactive REPL alive if address fetching fails unexpectedly.
                 except Exception as exc:
                     console.print(f"[bold red]Could not list saved addresses:[/bold red] {exc}")
             else:
@@ -188,6 +178,7 @@ def chat_command(
             )
             render_comparison_result(result, console=console)
             pending_context = effective_query if result.clarification_needed else None
+        # Keep the interactive REPL alive on unexpected per-turn comparison failures.
         except Exception as exc:
             console.print(f"[bold red]Error:[/bold red] {exc}")
             pending_context = None

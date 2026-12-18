@@ -132,27 +132,6 @@ def is_explicit_order_attempt(raw_query: str) -> bool:
     return any(pattern.search(raw_query) for pattern in _ORDER_ATTEMPT_PATTERNS)
 
 
-def select_delivery_location(
-    locations: list[DeliveryLocation],
-    address_hint: str | None = None,
-) -> tuple[DeliveryLocation | None, str | None]:
-    """Select the target saved delivery address from a platform's saved address list.
-
-    Delegates to :func:`bhookh.mcp.addresses.resolve_delivery_location` so address ID,
-    building/society name, display name, and label precedence plus ambiguity detection
-    stay consistent across the application.
-
-    Args:
-        locations: Saved addresses retrieved from the platform.
-        address_hint: Optional label, building/society name, street substring, or address ID.
-
-    Returns:
-        Tuple of ``(selected_location, warning_message)``.
-    """
-    selection = resolve_delivery_location(locations, address_hint)
-    return selection.selected, selection.warning
-
-
 async def _fetch_saved_locations(
     platform: Platform,
     session: ClientSession,
@@ -415,6 +394,8 @@ def create_platform_node(
             if worker_out.address_clarification:
                 update[clarification_key] = worker_out.address_clarification
             return update
+        # Single-platform fault-isolation boundary: catch heterogeneous MCP/LLM/TaskGroup
+        # failures so the sibling platform's quote still renders cleanly.
         except Exception as exc:
             classified = _classify_platform_exception(platform, exc)
             return {quote_key: classified, candidates_key: []}

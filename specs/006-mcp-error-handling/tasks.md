@@ -84,3 +84,11 @@ description: "Actionable, dependency-ordered TDD task list for Actionable MCP Er
 ## Dependencies & Execution Order
 
 - **Phase 1 (Setup)** → **Phase 2 (Foundational: `T002` → `T003`)** → **Phase 3 (US1: `T004` → `T005`)** & **Phase 4 (US2: `T006` → `T007`)** (can run in parallel after Phase 2!) → **Phase 5 (Polish: `T008`)**.
+
+---
+
+## Phase 6: Convergence
+
+- [X] T009 CRITICAL: Decouple `src/bhookh/auth/provider.py` and `src/bhookh/auth/service.py` from `bhookh.cli.render` and `rich.console.Console` by injecting the OAuth link renderer via `on_auth_url` from `src/bhookh/cli/auth_cmd.py` (updating unit/contract tests) per Constitution IV (contradicts)
+- [X] T010 CRITICAL: Narrow broad exception handling in `src/bhookh/auth/service.py` (`logout` to `httpx.HTTPError`, `refresh` to specific HTTP/validation errors with HTTP 429 handling) and add inline protocol/boundary rationale comments for `_is_redirect_rejection` and boundary `except Exception` catches in `src/bhookh/auth/service.py`, `src/bhookh/agent/nodes.py`, and `src/bhookh/cli/compare_cmd.py` per Constitution II (contradicts)
+- [X] T011 CRITICAL: Remove dead helper `_check_any_platform_authenticated` from `src/bhookh/cli/compare_cmd.py` and obsolete compatibility shim `select_delivery_location` from `src/bhookh/agent/nodes.py` (updating `tests/unit/test_comparison_models.py` to test `resolve_delivery_location` directly) per Constitution IV (contradicts)

@@ -63,13 +63,14 @@ def test_auth_login_success_and_partial_failure_exit_codes(
             detail="Server rejected redirect URI.",
         ),
     ]
-    monkeypatch.setattr("bhookh.cli.auth_cmd.get_auth_service", lambda console=None: fake_service)
+    monkeypatch.setattr("bhookh.cli.auth_cmd.get_auth_service", lambda: fake_service)
 
     result = runner.invoke(app, ["auth", "login", "all", "--no-browser"])
     assert result.exit_code == 1
     assert "Swiggy Food" in result.stdout
     assert "Zomato" in result.stdout
     assert "Redirect Rejected" in result.stdout
+    assert callable(fake_service.login.call_args_list[0].kwargs["on_auth_url"])
 
 
 def test_auth_refresh_and_logout_exit_codes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -87,7 +88,7 @@ def test_auth_refresh_and_logout_exit_codes(monkeypatch: pytest.MonkeyPatch) -> 
         mcp_url="https://mcp.swiggy.com/food",
         detail="Local credentials cleared.",
     )
-    monkeypatch.setattr("bhookh.cli.auth_cmd.get_auth_service", lambda console=None: fake_service)
+    monkeypatch.setattr("bhookh.cli.auth_cmd.get_auth_service", lambda: fake_service)
 
     refresh_res = runner.invoke(app, ["auth", "refresh", "swiggy"])
     assert refresh_res.exit_code == 0
@@ -128,7 +129,7 @@ def test_addresses_cli_table_json_and_partial_availability(
             detail="Not logged in. Run `bhookh auth login zomato`.",
         ),
     ]
-    monkeypatch.setattr("bhookh.cli.auth_cmd.get_auth_service", lambda console=None: fake_service)
+    monkeypatch.setattr("bhookh.cli.auth_cmd.get_auth_service", lambda: fake_service)
 
     table_res = runner.invoke(app, ["addresses"])
     assert table_res.exit_code == 0
@@ -204,7 +205,7 @@ def test_auth_status_disambiguated_labels_and_structured_json(
             detail="Verified via `get_saved_addresses_for_user`.",
         ),
     ]
-    monkeypatch.setattr("bhookh.cli.auth_cmd.get_auth_service", lambda console=None: fake_service)
+    monkeypatch.setattr("bhookh.cli.auth_cmd.get_auth_service", lambda: fake_service)
 
     json_res = runner.invoke(app, ["auth", "status", "--json"])
     assert json_res.exit_code == 0

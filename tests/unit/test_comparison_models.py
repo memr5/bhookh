@@ -7,8 +7,8 @@ from decimal import Decimal
 import pytest
 from pydantic import ValidationError
 
-from bhookh.agent.nodes import select_delivery_location
 from bhookh.auth.models import Platform
+from bhookh.mcp.addresses import resolve_delivery_location
 from bhookh.models.comparison import (
     CouponApplied,
     DeliveryLocation,
@@ -122,25 +122,25 @@ def test_detect_variant_mismatches_flags_portion_differences() -> None:
     assert zm.items[0].variant_mismatch_note == warnings[0]
 
 
-def test_select_delivery_location_matches_hint_or_default_or_empty() -> None:
+def test_resolve_delivery_location_matches_hint_or_default_or_empty() -> None:
     locs = [
         DeliveryLocation(platform=Platform.SWIGGY, address_id="a1", label="Home", is_default=True),
         DeliveryLocation(platform=Platform.SWIGGY, address_id="a2", label="Work", is_default=False),
     ]
-    selected, warn = select_delivery_location(locs, "Work")
-    assert selected is not None
-    assert selected.address_id == "a2"
-    assert warn is None
+    res_work = resolve_delivery_location(locs, "Work")
+    assert res_work.selected is not None
+    assert res_work.selected.address_id == "a2"
+    assert res_work.warning is None
 
-    selected_def, warn_def = select_delivery_location(locs, None)
-    assert selected_def is not None
-    assert selected_def.label == "Home"
-    assert warn_def is None
+    res_def = resolve_delivery_location(locs, None)
+    assert res_def.selected is not None
+    assert res_def.selected.label == "Home"
+    assert res_def.warning is None
 
-    none_loc, empty_warn = select_delivery_location([], None)
-    assert none_loc is None
-    assert empty_warn is not None
-    assert "No saved delivery addresses" in empty_warn
+    res_empty = resolve_delivery_location([], None)
+    assert res_empty.selected is None
+    assert res_empty.warning is not None
+    assert "No saved delivery addresses" in res_empty.warning
 
 
 def test_validate_platform_cart_url_accepts_valid_platform_links() -> None:

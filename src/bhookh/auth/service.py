@@ -11,7 +11,7 @@ import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import OAuthToken
-from rich.console import Console
+from pydantic import ValidationError
 
 from bhookh.auth.callback import (
     CALLBACK_HOST,
@@ -82,6 +82,8 @@ def _is_redirect_rejection(exc: BaseException) -> bool:
     Returns:
         ``True`` if the error indicates a rejected or non-whitelisted redirect URI.
     """
+    # OAuth 2.1 DCR and authorization servers surface redirect-URI rejections across
+    # varying HTTP/SDK exception types without a uniform error class.
     text = str(exc).lower()
     markers = (
         "redirect_uri",
@@ -125,18 +127,15 @@ class AuthService:
     def __init__(
         self,
         settings: BhookhSettings | None = None,
-        console: Console | None = None,
         manual_prompt_fn: Callable[[str], str] = input,
     ) -> None:
         """Initialize the authentication service.
 
         Args:
             settings: Optional pre-loaded runtime settings.
-            console: Optional Rich ``Console`` for interactive OAuth link output.
             manual_prompt_fn: Input prompt function used for ``--manual`` callback paste.
         """
         self._settings = settings or get_settings()
-        self._console = console
         self._manual_prompt_fn = manual_prompt_fn
 
     def _endpoint_config(self, platform: Platform) -> PlatformEndpointConfig:
@@ -229,7 +228,6 @@ class AuthService:
             open_browser=open_browser,
             callback_handler=_callback_handler,
             on_auth_url=on_auth_url,
-            console=self._console,
             interactive=True,
         )
 
@@ -267,6 +265,8 @@ class AuthService:
                 addresses=locations,
                 detail=detail,
             )
+        # MCP Streamable HTTP / OAuth client raises heterogeneous SDK and TaskGroup errors;
+        # unwrap and classify at the login boundary to return an actionable report.
         except Exception as exc:
             leaves = unwrap_exception_leaves(exc) or [exc]
             for leaf in leaves:
@@ -415,6 +415,8 @@ class AuthService:
                 addresses=locations,
                 detail=detail,
             )
+        # MCP Streamable HTTP client wraps transport/auth errors inside TaskGroup;
+        # unwrap and classify at the status-check boundary to keep per-platform isolation.
         except Exception as exc:
             leaves = unwrap_exception_leaves(exc) or [exc]
             if is_unauthorized_error(leaves):
@@ -523,7 +525,15 @@ class AuthService:
                 expires_at=_compute_expires_at(updated),
                 detail="Access token refreshed successfully.",
             )
-        except Exception as exc:
+        except (httpx.HTTPError, ValidationError, ValueError) as exc:
+            if is_rate_limit_error([exc]):
+                return PlatformAuthReport(
+                    platform=platform,
+                    status=AuthStatus.UNREACHABLE,
+                    mcp_url=str(config.mcp_url),
+                    has_refresh_token=True,
+                    detail=format_rate_limit_message(platform),
+                )
             return PlatformAuthReport(
                 platform=platform,
                 status=AuthStatus.UNREACHABLE,
@@ -551,7 +561,9 @@ class AuthService:
             and record.tokens is not None
             and record.tokens.access_token
         ):
-            with contextlib.suppress(Exception):
+            # Best-effort server-side revocation: ignore network/HTTP errors so local
+            # credentials are still cleared even when offline or the token is already expired.
+            with contextlib.suppress(httpx.HTTPError):
                 async with httpx.AsyncClient(timeout=httpx.Timeout(10.0)) as client:
                     await client.post(
                         SWIGGY_LOGOUT_URL,
