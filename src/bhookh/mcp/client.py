@@ -138,12 +138,18 @@ def _sanitize_schema_node(node: Any) -> None:
                 node.setdefault("minimum", min(numeric_values))
                 node.setdefault("maximum", max(numeric_values))
 
+    node.pop("additionalProperties", None)
+
     for combiner in ("anyOf", "oneOf"):
         if combiner in node and _is_required_only_combiner(node[combiner]):
             del node[combiner]
 
-    for value in node.values():
-        _sanitize_schema_node(value)
+    for key, value in node.items():
+        if key == "properties" and isinstance(value, dict):
+            for prop_schema in value.values():
+                _sanitize_schema_node(prop_schema)
+        else:
+            _sanitize_schema_node(value)
 
 
 def sanitize_tool_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
@@ -151,8 +157,9 @@ def sanitize_tool_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
 
     Performs a non-mutating deep copy, strips non-string ``enum`` lists while preserving
     numeric/boolean ``"type"`` (adding ``minimum``/``maximum`` for numeric non-bool enums
-    and appending ``(Allowed values: ...)`` to ``"description"`` when absent), and removes
-    required-only ``anyOf``/``oneOf`` blocks.
+    and appending ``(Allowed values: ...)`` to ``"description"`` when absent), removes
+    unsupported ``additionalProperties`` keywords, and removes required-only
+    ``anyOf``/``oneOf`` blocks.
 
     Args:
         schema: Original JSON Schema dictionary for an MCP tool.

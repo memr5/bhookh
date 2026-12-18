@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from copy import deepcopy
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -221,3 +222,67 @@ async def test_load_filtered_platform_tools_filters_and_sanitizes() -> None:
     genai_tools = convert_to_genai_function_declarations(tools)
     declarations = [decl for gt in genai_tools for decl in (gt.function_declarations or [])]
     assert [decl.name for decl in declarations] == ["search_menu"]
+
+
+def test_sanitize_tool_json_schema_strips_additional_properties_without_warnings(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    raw_schema: dict[str, Any] = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "query": {"type": "string"},
+            "filters": {
+                "type": "object",
+                "additionalProperties": {"type": "string"},
+                "properties": {
+                    "vegOnly": {"type": "boolean"},
+                },
+            },
+            "items": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {"id": {"type": "string"}},
+                },
+            },
+            "additionalProperties": {
+                "type": "string",
+                "description": "Legitimate parameter literally named additionalProperties",
+            },
+        },
+        "required": ["query"],
+    }
+    snapshot = deepcopy(raw_schema)
+
+    sanitized = sanitize_tool_json_schema(raw_schema)
+
+    # Original schema must not be mutated
+    assert raw_schema == snapshot
+
+    # Schema-level additionalProperties keywords are stripped at every depth
+    assert "additionalProperties" not in sanitized
+    assert "additionalProperties" not in sanitized["properties"]["filters"]
+    assert "additionalProperties" not in sanitized["properties"]["items"]["items"]
+
+    # Legitimate parameter named "additionalProperties" inside properties is preserved
+    assert "additionalProperties" in sanitized["properties"]
+    assert sanitized["properties"]["additionalProperties"]["type"] == "string"
+
+    async def _noop(**kwargs: Any) -> str:
+        return str(kwargs)
+
+    tool = StructuredTool(
+        name="search_with_extra_props",
+        description="Tool with nested additionalProperties",
+        args_schema=sanitized,
+        coroutine=_noop,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="langchain_google_genai"):
+        genai_tools = convert_to_genai_function_declarations([tool])
+
+    declarations = [decl for gt in genai_tools for decl in (gt.function_declarations or [])]
+    assert [decl.name for decl in declarations] == ["search_with_extra_props"]
+    assert not any("additionalProperties" in rec.message for rec in caplog.records)
