@@ -16,7 +16,7 @@ dependencies = [
     "langgraph>=0.3.10",
     "mcp>=1.9.0",
     "pydantic>=2.10.0",
-    "python-dotenv>=1.0.0",
+    "pydantic-settings>=2.10.0",
     "rich>=13.9.0",
     "typer>=0.15.0",
 ]
@@ -42,7 +42,7 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 markers = [
-    "use_real_dotenv: allow CLI tests to execute real .env loading instead of stubbing load_env",
+    "use_real_dotenv: allow tests to read a real .env file instead of disabling env_file",
 ]
 
 [tool.ruff]

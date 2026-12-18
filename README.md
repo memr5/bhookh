@@ -77,7 +77,7 @@ Built-in REPL commands:
 
 ## Environment Variables (`.env`)
 
-`bhookh` automatically loads a `.env` file from the current working directory (or parent project directory) at startup. Precedence from highest to lowest: **CLI flags → shell environment → `.env` → built-in defaults**. Copy `.env.example` to `.env` to get started (`.env` is gitignored).
+`bhookh` automatically loads a `.env` file from the current working directory. Precedence from highest to lowest: **CLI flags → shell environment → `.env` → built-in defaults**. Copy `.env.example` to `.env` to get started (`.env` is gitignored).
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |

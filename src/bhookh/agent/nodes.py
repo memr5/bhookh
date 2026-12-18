@@ -299,6 +299,9 @@ def build_default_model(
     """
     resolved = settings or get_settings()
     chosen = model_name or resolved.model
+    api_key = resolved.provider_api_key(chosen)
+    if api_key is not None:
+        return init_chat_model(chosen, api_key=api_key)
     return init_chat_model(chosen)
 
 

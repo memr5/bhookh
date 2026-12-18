@@ -1,19 +1,20 @@
-"""Unit tests for ``bhookh.config`` dotenv loading, precedence, and clean-break naming."""
+"""Unit tests for ``bhookh.config`` Pydantic settings loading and precedence."""
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
+from typing import Any
 
 import pytest
+from pydantic import SecretStr
 
+from bhookh.agent.nodes import build_default_model
 from bhookh.config import (
     DEFAULT_MODEL,
     DEFAULT_SWIGGY_MCP_URL,
     DEFAULT_ZOMATO_MCP_URL,
+    BhookhSettings,
     get_settings,
-    load_env,
-    resolve_config_dir,
 )
 
 ALL_MANAGED_VARS = (
@@ -23,6 +24,8 @@ ALL_MANAGED_VARS = (
     "ZOMATO_MCP_URL",
     "ZOMATO_REDIRECT_URI",
     "GOOGLE_API_KEY",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
     "XDG_CONFIG_HOME",
     "BHOOKH_CONFIG_DIR",
     "BHOOKH_MODEL",
@@ -39,14 +42,14 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(key, raising=False)
 
 
-def test_load_env_discovers_cwd_and_populates_all_settings(
+@pytest.mark.use_real_dotenv
+def test_settings_loads_cwd_dotenv_and_populates_all_fields(
     clean_env: None,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     config_dir = tmp_path / "custom-config"
-    env_file = tmp_path / ".env"
-    env_file.write_text(
+    (tmp_path / ".env").write_text(
         "\n".join(
             [
                 f"CONFIG_DIR={config_dir}",
@@ -54,16 +57,15 @@ def test_load_env_discovers_cwd_and_populates_all_settings(
                 "SWIGGY_MCP_URL=https://swiggy.example/mcp",
                 "ZOMATO_MCP_URL=https://zomato.example/mcp",
                 "ZOMATO_REDIRECT_URI=https://app.example/callback",
-                "GOOGLE_API_KEY=secret-test-key",
+                "GOOGLE_API_KEY=google-secret-key",
+                "OPENAI_API_KEY=openai-secret-key",
+                "UNRELATED_EXTRA_VAR=ignored-safely",
             ]
         )
         + "\n",
         encoding="utf-8",
     )
     monkeypatch.chdir(tmp_path)
-
-    loaded = load_env()
-    assert loaded == env_file
 
     settings = get_settings()
     assert settings.config_dir == config_dir
@@ -72,40 +74,61 @@ def test_load_env_discovers_cwd_and_populates_all_settings(
     assert settings.swiggy_mcp_url == "https://swiggy.example/mcp"
     assert settings.zomato_mcp_url == "https://zomato.example/mcp"
     assert settings.zomato_redirect_uri == "https://app.example/callback"
-    assert os.environ.get("GOOGLE_API_KEY") == "secret-test-key"
+    assert settings.provider_api_key() == "openai-secret-key"
+    assert settings.provider_api_key("google_genai:gemini-2.5-flash") == "google-secret-key"
+    assert settings.provider_api_key("anthropic:claude-3-5-sonnet") is None
 
 
-def test_load_env_discovers_parent_directory_from_subdirectory(
+@pytest.mark.use_real_dotenv
+def test_settings_ignores_parent_directory_dotenv(
     clean_env: None,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    env_file = tmp_path / ".env"
-    env_file.write_text("MODEL=anthropic:claude-3-5-sonnet\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("MODEL=anthropic:claude-3-5-sonnet\n", encoding="utf-8")
     subdir = tmp_path / "nested" / "dir"
     subdir.mkdir(parents=True)
     monkeypatch.chdir(subdir)
 
-    loaded = load_env()
-    assert loaded == env_file
-    assert get_settings().model == "anthropic:claude-3-5-sonnet"
+    assert get_settings().model == DEFAULT_MODEL
 
 
-def test_load_env_empty_and_commented_values_fall_back_to_defaults(
+@pytest.mark.use_real_dotenv
+def test_settings_missing_dotenv_uses_defaults_silently(
+    clean_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    settings = get_settings()
+    assert settings.config_dir == Path.home() / ".config" / "bhookh"
+    assert settings.tokens_path == Path.home() / ".config" / "bhookh" / "tokens.json"
+    assert settings.model == DEFAULT_MODEL
+    assert settings.swiggy_mcp_url == DEFAULT_SWIGGY_MCP_URL
+    assert settings.zomato_mcp_url == DEFAULT_ZOMATO_MCP_URL
+    assert settings.zomato_redirect_uri is None
+    captured = capsys.readouterr()
+    assert captured.err == ""
+
+
+@pytest.mark.use_real_dotenv
+def test_settings_empty_and_commented_values_fall_back_to_defaults(
     clean_env: None,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    env_file = tmp_path / ".env"
-    env_file.write_text(
+    (tmp_path / ".env").write_text(
         "\n".join(
             [
                 "# MODEL=ignored-comment",
                 "MODEL=   ",
                 "SWIGGY_MCP_URL=",
                 "ZOMATO_MCP_URL=",
-                "ZOMATO_REDIRECT_URI=",
+                "ZOMATO_REDIRECT_URI=   ",
                 "CONFIG_DIR=",
+                "GOOGLE_API_KEY=   ",
             ]
         )
         + "\n",
@@ -113,62 +136,28 @@ def test_load_env_empty_and_commented_values_fall_back_to_defaults(
     )
     monkeypatch.chdir(tmp_path)
 
-    assert load_env() == env_file
     settings = get_settings()
     assert settings.model == DEFAULT_MODEL
     assert settings.swiggy_mcp_url == DEFAULT_SWIGGY_MCP_URL
     assert settings.zomato_mcp_url == DEFAULT_ZOMATO_MCP_URL
     assert settings.zomato_redirect_uri is None
     assert settings.config_dir == Path.home() / ".config" / "bhookh"
+    assert settings.google_api_key is None
 
 
-def test_resolve_config_dir_expands_tilde_and_xdg_fallback(
+@pytest.mark.use_real_dotenv
+def test_settings_expands_tilde_and_xdg_fallback(
     clean_env: None,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    env_file = tmp_path / ".env"
-    env_file.write_text("XDG_CONFIG_HOME=~/custom-xdg\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("XDG_CONFIG_HOME=~/custom-xdg\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
 
-    load_env()
-    assert resolve_config_dir() == Path.home() / "custom-xdg" / "bhookh"
+    assert get_settings().config_dir == Path.home() / "custom-xdg" / "bhookh"
 
     monkeypatch.setenv("CONFIG_DIR", "~/direct-bhookh")
-    assert resolve_config_dir() == Path.home() / "direct-bhookh"
-
-
-def test_load_env_missing_file_returns_none_silently(
-    clean_env: None,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    # Explicit non-existent path
-    assert load_env(tmp_path / "does-not-exist.env") is None
-    captured = capsys.readouterr()
-    assert captured.err == ""
-
-
-def test_load_env_unreadable_file_warns_without_leaking_secrets(
-    clean_env: None,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    env_file = tmp_path / ".env"
-    env_file.write_text("GOOGLE_API_KEY=super-secret-value\n", encoding="utf-8")
-
-    def _raise_permission_error(*args: object, **kwargs: object) -> bool:
-        raise PermissionError(13, "Permission denied")
-
-    monkeypatch.setattr("bhookh.config.load_dotenv", _raise_permission_error)
-
-    assert load_env(env_file) is None
-    captured = capsys.readouterr()
-    assert "Warning: could not read .env" in captured.err
-    assert "super-secret-value" not in captured.err
+    assert get_settings().config_dir == Path.home() / "direct-bhookh"
 
 
 def test_legacy_bhookh_prefixed_vars_are_ignored(
@@ -190,13 +179,13 @@ def test_legacy_bhookh_prefixed_vars_are_ignored(
     assert settings.zomato_redirect_uri is None
 
 
+@pytest.mark.use_real_dotenv
 def test_shell_env_overrides_dotenv_for_all_variables(
     clean_env: None,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    env_file = tmp_path / ".env"
-    env_file.write_text(
+    (tmp_path / ".env").write_text(
         "\n".join(
             [
                 f"CONFIG_DIR={tmp_path / 'from-dotenv'}",
@@ -222,12 +211,50 @@ def test_shell_env_overrides_dotenv_for_all_variables(
     monkeypatch.setenv("ZOMATO_REDIRECT_URI", "https://shell.redirect/cb")
     monkeypatch.setenv("GOOGLE_API_KEY", "shell-key")
 
-    load_env()
     settings = get_settings()
     assert settings.config_dir == shell_config
     assert settings.model == "shell:model"
     assert settings.swiggy_mcp_url == "https://shell.swiggy/mcp"
     assert settings.zomato_mcp_url == "https://shell.zomato/mcp"
     assert settings.zomato_redirect_uri == "https://shell.redirect/cb"
-    assert os.environ.get("GOOGLE_API_KEY") == "shell-key"
-    assert os.environ.get("XDG_CONFIG_HOME") == str(tmp_path / "xdg-shell")
+    assert settings.provider_api_key("google_genai:gemini-2.5-flash") == "shell-key"
+
+
+@pytest.mark.use_real_dotenv
+def test_api_keys_are_masked_in_repr_and_str(
+    clean_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    (tmp_path / ".env").write_text("GOOGLE_API_KEY=super-secret-value\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    settings = get_settings()
+    assert "super-secret-value" not in repr(settings)
+    assert "super-secret-value" not in str(settings)
+    assert settings.provider_api_key("google_genai:gemini-2.5-flash") == "super-secret-value"
+
+
+def test_build_default_model_passes_provider_api_key(
+    clean_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    def _fake_init_chat_model(model: str, **kwargs: Any) -> str:
+        captured["model"] = model
+        captured["kwargs"] = kwargs
+        return "fake-llm"
+
+    monkeypatch.setattr("bhookh.agent.nodes.init_chat_model", _fake_init_chat_model)
+
+    settings = BhookhSettings(google_api_key=SecretStr("from-settings-key"))
+    result = build_default_model(settings=settings)
+    assert result == "fake-llm"
+    assert captured["model"] == DEFAULT_MODEL
+    assert captured["kwargs"] == {"api_key": "from-settings-key"}
+
+    captured.clear()
+    settings_no_key = BhookhSettings()
+    build_default_model(settings=settings_no_key)
+    assert captured["kwargs"] == {}
