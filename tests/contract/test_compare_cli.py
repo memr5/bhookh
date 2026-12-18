@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -150,3 +151,42 @@ def test_compare_cli_renders_per_platform_resolved_addresses(
     normalized = " ".join(res.stdout.split())
     assert "Home — Lodha Belmondo" in normalized
     assert "Other — Lodha Belmondo" in normalized
+
+
+@pytest.mark.use_real_dotenv
+def test_compare_cli_flag_overrides_shell_and_dotenv_model(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from bhookh.config import get_settings
+
+    monkeypatch.delenv("MODEL", raising=False)
+    (tmp_path / ".env").write_text("MODEL=dotenv:model\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    captured: dict[str, str | None] = {}
+
+    async def _fake_exec(
+        query: str, *, address: str | None = None, model: str | None = None
+    ) -> ComparisonResult:
+        captured["cli_model"] = model
+        captured["env_model"] = get_settings().model
+        return _sample_result()
+
+    monkeypatch.setattr("bhookh.cli.compare_cmd._execute_comparison", _fake_exec)
+
+    # 1) .env supplies MODEL when shell env and --model are unset
+    res_dotenv = runner.invoke(app, ["compare", "Chicken Biryani from Meghana Foods", "--json"])
+    assert res_dotenv.exit_code == 0
+    assert captured["cli_model"] is None
+    assert captured["env_model"] == "dotenv:model"
+
+    # 2) Shell env overrides .env, and --model CLI flag overrides both
+    monkeypatch.setenv("MODEL", "shell:model")
+    res_cli = runner.invoke(
+        app,
+        ["compare", "Chicken Biryani from Meghana Foods", "--model", "cli:model", "--json"],
+    )
+    assert res_cli.exit_code == 0
+    assert captured["cli_model"] == "cli:model"
+    assert captured["env_model"] == "shell:model"

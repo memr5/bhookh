@@ -33,7 +33,7 @@ def test_auth_status_offline_not_configured_returns_exit_1_and_json(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setenv("BHOOKH_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
     result = runner.invoke(app, ["auth", "status", "--offline", "--json"])
     assert result.exit_code == 1
     data = json.loads(result.stdout)
@@ -212,3 +212,25 @@ def test_auth_status_disambiguated_labels_and_structured_json(
     assert rows[0]["address_labels"] == ["Home — Prestige Shantiniketan"]
     assert rows[0]["addresses"][0]["building_or_society"] == "Prestige Shantiniketan"
     assert rows[1]["address_labels"] == ["Other — Prestige Shantiniketan"]
+
+
+@pytest.mark.use_real_dotenv
+def test_auth_status_loads_config_dir_from_dotenv(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.delenv("CONFIG_DIR", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+
+    cfg_dir = tmp_path / "dotenv-cfg"
+    (tmp_path / ".env").write_text(f"CONFIG_DIR={cfg_dir}\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    result = runner.invoke(app, ["auth", "status", "--offline", "--json"])
+    assert result.exit_code == 1
+    data = json.loads(result.stdout)
+    assert len(data) == 2
+    assert all(row["status"] == "not_configured" for row in data)
+    from bhookh.config import get_settings
+
+    assert get_settings().config_dir == cfg_dir

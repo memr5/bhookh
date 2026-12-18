@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
+
+from dotenv import find_dotenv, load_dotenv
 
 DEFAULT_MODEL = "google_genai:gemini-2.5-flash"
 DEFAULT_SWIGGY_MCP_URL = "https://mcp.swiggy.com/food"
@@ -33,18 +36,52 @@ class BhookhSettings:
     zomato_redirect_uri: str | None
 
 
+def load_env(dotenv_path: Path | None = None) -> Path | None:
+    """Load environment variables from a ``.env`` file without overriding shell values.
+
+    When ``dotenv_path`` is omitted, searches upward from the current working directory
+    for a ``.env`` file. Missing files are ignored silently. Unreadable files emit a
+    sanitized warning to ``stderr`` without exposing file contents.
+
+    Args:
+        dotenv_path: Optional explicit path to a ``.env`` file.
+
+    Returns:
+        The resolved path of the loaded ``.env`` file, or ``None`` if no file was loaded.
+    """
+    if dotenv_path is not None:
+        resolved = dotenv_path.expanduser()
+        if not resolved.is_file():
+            return None
+    else:
+        found = find_dotenv(usecwd=True)
+        if not found:
+            return None
+        resolved = Path(found)
+
+    try:
+        load_dotenv(dotenv_path=resolved, override=False)
+    except OSError as exc:
+        print(
+            f"Warning: could not read {resolved.name}: {exc.strerror or exc}",
+            file=sys.stderr,
+        )
+        return None
+    return resolved
+
+
 def resolve_config_dir() -> Path:
     """Resolve the configuration directory from environment variables.
 
     Precedence:
-    1. ``BHOOKH_CONFIG_DIR``
+    1. ``CONFIG_DIR``
     2. ``$XDG_CONFIG_HOME/bhookh``
     3. ``~/.config/bhookh``
 
     Returns:
         Resolved configuration directory path.
     """
-    if env_dir := os.environ.get("BHOOKH_CONFIG_DIR", "").strip():
+    if env_dir := os.environ.get("CONFIG_DIR", "").strip():
         return Path(env_dir).expanduser()
     if xdg_home := os.environ.get("XDG_CONFIG_HOME", "").strip():
         return Path(xdg_home).expanduser() / "bhookh"
@@ -58,10 +95,10 @@ def get_settings() -> BhookhSettings:
         A populated ``BhookhSettings`` instance.
     """
     config_dir = resolve_config_dir()
-    model = os.environ.get("BHOOKH_MODEL", "").strip() or DEFAULT_MODEL
-    swiggy_url = os.environ.get("BHOOKH_SWIGGY_MCP_URL", "").strip() or DEFAULT_SWIGGY_MCP_URL
-    zomato_url = os.environ.get("BHOOKH_ZOMATO_MCP_URL", "").strip() or DEFAULT_ZOMATO_MCP_URL
-    zomato_redirect = os.environ.get("BHOOKH_ZOMATO_REDIRECT_URI", "").strip() or None
+    model = os.environ.get("MODEL", "").strip() or DEFAULT_MODEL
+    swiggy_url = os.environ.get("SWIGGY_MCP_URL", "").strip() or DEFAULT_SWIGGY_MCP_URL
+    zomato_url = os.environ.get("ZOMATO_MCP_URL", "").strip() or DEFAULT_ZOMATO_MCP_URL
+    zomato_redirect = os.environ.get("ZOMATO_REDIRECT_URI", "").strip() or None
     return BhookhSettings(
         config_dir=config_dir,
         tokens_path=config_dir / "tokens.json",

@@ -40,10 +40,11 @@ uv run bhookh auth logout zomato
 
 ## Milestone 2: Compare Prices (`bhookh compare` & `bhookh chat`)
 
-Set your LLM provider key (defaults to Google Gemini via `langchain-google-genai`):
+Configure your LLM provider key (defaults to Google Gemini via `langchain-google-genai`) in a local `.env` file (or export it in your shell):
 
 ```bash
-export GOOGLE_API_KEY="your-api-key"
+cp .env.example .env
+# Edit .env and set GOOGLE_API_KEY="your-api-key"
 ```
 
 ### Single-Turn Comparisons
@@ -74,16 +75,19 @@ Built-in REPL commands:
 - `/address <label>` — Switch active saved delivery address (e.g. `/address Work`)
 - `/exit` — Exit the REPL
 
-## Environment Variables
+## Environment Variables (`.env`)
+
+`bhookh` automatically loads a `.env` file from the current working directory (or parent project directory) at startup. Precedence from highest to lowest: **CLI flags → shell environment → `.env` → built-in defaults**. Copy `.env.example` to `.env` to get started (`.env` is gitignored).
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
-| `BHOOKH_CONFIG_DIR` | `$XDG_CONFIG_HOME/bhookh` or `~/.config/bhookh` | Directory containing `tokens.json` (`0600`) |
-| `BHOOKH_MODEL` | `google_genai:gemini-2.5-flash` | LangChain `init_chat_model` identifier |
+| `CONFIG_DIR` | `$XDG_CONFIG_HOME/bhookh` or `~/.config/bhookh` | Directory containing `tokens.json` (`0600`) |
+| `MODEL` | `google_genai:gemini-2.5-flash` | LangChain `init_chat_model` identifier |
 | `GOOGLE_API_KEY` | *(required for default Gemini model)* | LLM provider API key |
-| `BHOOKH_SWIGGY_MCP_URL` | `https://mcp.swiggy.com/food` | Override Swiggy Food MCP endpoint |
-| `BHOOKH_ZOMATO_MCP_URL` | `https://mcp-server.zomato.com/mcp` | Override Zomato MCP endpoint |
-| `BHOOKH_ZOMATO_REDIRECT_URI` | *(unset; uses loopback by default)* | Optional whitelisted OAuth redirect URI for Zomato |
+| `XDG_CONFIG_HOME` | `~/.config` | Fallback base directory when `CONFIG_DIR` is unset |
+| `SWIGGY_MCP_URL` | `https://mcp.swiggy.com/food` | Override Swiggy Food MCP endpoint |
+| `ZOMATO_MCP_URL` | `https://mcp-server.zomato.com/mcp` | Override Zomato MCP endpoint |
+| `ZOMATO_REDIRECT_URI` | *(unset; uses loopback by default)* | Optional whitelisted OAuth redirect URI for Zomato |
 
 ## Development & Quality Gates
 

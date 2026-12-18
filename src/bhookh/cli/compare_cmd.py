@@ -71,7 +71,7 @@ def compare_command(
         str | None,
         typer.Option(
             "--model",
-            help="Override LLM model string (defaults to BHOOKH_MODEL / Google Gemini).",
+            help="Override LLM model string (defaults to MODEL / Google Gemini).",
         ),
     ] = None,
     as_json: Annotated[
@@ -121,7 +121,7 @@ def chat_command(
         str | None,
         typer.Option(
             "--model",
-            help="Override LLM model string (defaults to BHOOKH_MODEL / Google Gemini).",
+            help="Override LLM model string (defaults to MODEL / Google Gemini).",
         ),
     ] = None,
 ) -> None:
