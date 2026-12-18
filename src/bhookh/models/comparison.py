@@ -5,6 +5,7 @@ from __future__ import annotations
 from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
 from typing import Literal
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -204,6 +205,58 @@ class MatchedItemLine(BaseModel):
         return _quantize_inr(value)
 
 
+_PLATFORM_HTTPS_HOSTS: dict[Platform, tuple[str, ...]] = {
+    Platform.SWIGGY: ("swiggy.com", "swiggy.onelink.me"),
+    Platform.ZOMATO: ("zomato.com", "zoma.to", "zomato.onelink.me"),
+}
+
+_PLATFORM_APP_SCHEMES: dict[Platform, str] = {
+    Platform.SWIGGY: "swiggy",
+    Platform.ZOMATO: "zomato",
+}
+
+
+def validate_platform_cart_url(platform: Platform, url: str | None) -> str | None:
+    """Validate and normalize a platform cart or checkout URL.
+
+    Allows HTTPS URLs on the platform's official domains (including subdomains)
+    and the platform's official app deep-link scheme. Returns ``None`` for empty,
+    malformed, unsafe, or non-platform URLs.
+
+    Args:
+        platform: Target food delivery platform.
+        url: Raw cart or checkout URL candidate.
+
+    Returns:
+        Normalized URL string if valid for ``platform``, otherwise ``None``.
+    """
+    if url is None:
+        return None
+    cleaned = url.strip()
+    if not cleaned or any(ch.isspace() for ch in cleaned):
+        return None
+
+    parsed = urlparse(cleaned)
+    scheme = parsed.scheme.lower()
+
+    if scheme == _PLATFORM_APP_SCHEMES[platform]:
+        if parsed.netloc or (parsed.path and parsed.path != "/"):
+            return cleaned
+        return None
+
+    if scheme != "https":
+        return None
+
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return None
+
+    allowed_hosts = _PLATFORM_HTTPS_HOSTS[platform]
+    if any(host == domain or host.endswith(f".{domain}") for domain in allowed_hosts):
+        return cleaned
+    return None
+
+
 class PlatformQuote(BaseModel):
     """Complete result produced by a single platform worker node.
 
@@ -218,6 +271,7 @@ class PlatformQuote(BaseModel):
         items: Matched menu item lines.
         missing_items: Requested items that are out of stock or absent on this platform.
         cost: Itemized landed-cost breakdown when available.
+        cart_url: Validated direct cart or checkout URL for manual ordering, if available.
         status_reason: Human-readable explanation required when ``status != AVAILABLE``.
     """
 
@@ -231,12 +285,17 @@ class PlatformQuote(BaseModel):
     items: list[MatchedItemLine] = Field(default_factory=list)
     missing_items: list[str] = Field(default_factory=list)
     cost: LandedCostBreakdown | None = None
+    cart_url: str | None = None
     status_reason: str | None = None
 
     @model_validator(mode="after")
-    def _ensure_status_reason(self) -> PlatformQuote:
-        if self.status is not PlatformQuoteStatus.AVAILABLE and not self.status_reason:
-            self.status_reason = f"{self.platform.value.title()} status: {self.status.value}."
+    def _ensure_status_and_cart_url(self) -> PlatformQuote:
+        if self.status is not PlatformQuoteStatus.AVAILABLE:
+            if not self.status_reason:
+                self.status_reason = f"{self.platform.value.title()} status: {self.status.value}."
+            self.cart_url = None
+        else:
+            self.cart_url = validate_platform_cart_url(self.platform, self.cart_url)
         return self
 
 

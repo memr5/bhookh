@@ -53,6 +53,7 @@ def _sample_result() -> ComparisonResult:
             coupon=CouponApplied(code="SWIGGY50", discount_inr=Decimal("50.00")),
             final_payable_inr=Decimal("348.00"),
         ),
+        cart_url="https://www.swiggy.com/checkout",
     )
     zm = PlatformQuote(
         platform=Platform.ZOMATO,
@@ -190,3 +191,128 @@ def test_compare_cli_flag_overrides_shell_and_dotenv_model(
     assert res_cli.exit_code == 0
     assert captured["cli_model"] == "cli:model"
     assert captured["env_model"] == "shell:model"
+
+
+def test_compare_cli_renders_cart_links_for_both_apps_with_osc8_and_raw_urls() -> None:
+    from io import StringIO
+
+    from rich.console import Console
+
+    from bhookh.cli.render import render_comparison_result
+
+    sw = _sample_result().comparisons[0].swiggy
+    zm = PlatformQuote(
+        platform=Platform.ZOMATO,
+        status=PlatformQuoteStatus.AVAILABLE,
+        restaurant_name="Meghana Foods",
+        eta_minutes="30 mins",
+        rating=4.3,
+        items=sw.items,
+        cost=LandedCostBreakdown(
+            item_subtotal_inr=Decimal("320.00"),
+            delivery_fee_inr=Decimal("35.00"),
+            taxes_gst_inr=Decimal("17.00"),
+            final_payable_inr=Decimal("372.00"),
+        ),
+        cart_url="https://www.zomato.com/cart",
+    )
+    result = ComparisonResult(
+        query=_sample_result().query,
+        resolved_address_label="Work",
+        comparisons=[
+            RestaurantComparison(
+                canonical_restaurant_name="Meghana Foods",
+                swiggy=sw,
+                zomato=zm,
+                cheaper_platform=Platform.SWIGGY,
+                savings_inr=Decimal("24.00"),
+            )
+        ],
+    )
+
+    buf = StringIO()
+    console = Console(file=buf, force_terminal=True, color_system="truecolor", width=160)
+    render_comparison_result(result, console=console)
+    rendered = buf.getvalue()
+
+    assert "Cart Links" in rendered
+    assert "Open Swiggy Food Cart" in rendered
+    assert "https://www.swiggy.com/checkout" in rendered
+    assert "\x1b]8;id=" in rendered
+    assert "Open Zomato Cart" in rendered
+    assert "https://www.zomato.com/cart" in rendered
+
+
+def test_compare_cli_renders_unavailable_missing_link_and_partial_cart_states() -> None:
+    from io import StringIO
+
+    from rich.console import Console
+
+    from bhookh.cli.render import render_comparison_result
+
+    sw_no_link = PlatformQuote(
+        platform=Platform.SWIGGY,
+        status=PlatformQuoteStatus.AVAILABLE,
+        restaurant_name="Punjab Grill",
+        items=_sample_result().comparisons[0].swiggy.items,
+        cost=_sample_result().comparisons[0].swiggy.cost,
+        cart_url=None,
+    )
+    zm_partial = PlatformQuote(
+        platform=Platform.ZOMATO,
+        status=PlatformQuoteStatus.AVAILABLE,
+        restaurant_name="Punjab Grill",
+        items=_sample_result().comparisons[0].swiggy.items,
+        missing_items=["Gulab Jamun"],
+        cost=_sample_result().comparisons[0].swiggy.cost,
+        cart_url="https://www.zomato.com/cart",
+    )
+    sw_avail_link = _sample_result().comparisons[0].swiggy
+    zm_unavail = _sample_result().comparisons[0].zomato
+
+    result = ComparisonResult(
+        query=_sample_result().query,
+        comparisons=[
+            RestaurantComparison(
+                canonical_restaurant_name="Punjab Grill",
+                swiggy=sw_no_link,
+                zomato=zm_partial,
+            ),
+            RestaurantComparison(
+                canonical_restaurant_name="Meghana Foods",
+                swiggy=sw_avail_link,
+                zomato=zm_unavail,
+            ),
+        ],
+    )
+
+    buf = StringIO()
+    console = Console(file=buf, force_terminal=False, width=160)
+    render_comparison_result(result, console=console)
+    rendered = buf.getvalue()
+
+    assert "No direct link returned" in rendered
+    assert "partial cart" in rendered.lower()
+    assert "https://www.zomato.com/cart" in rendered
+    assert "https://www.swiggy.com/checkout" in rendered
+    assert "Unavailable" in rendered
+
+
+def test_compare_cli_json_exposes_cart_url_or_null(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _fake_exec(
+        query: str, *, address: str | None = None, model: str | None = None
+    ) -> ComparisonResult:
+        return _sample_result()
+
+    monkeypatch.setattr("bhookh.cli.compare_cmd._execute_comparison", _fake_exec)
+
+    res = runner.invoke(
+        app,
+        ["compare", "Chicken Biryani from Meghana Foods", "--json"],
+    )
+    assert res.exit_code == 0
+    payload = json.loads(res.stdout)
+    comp = payload["comparisons"][0]
+    assert comp["swiggy"]["cart_url"] == "https://www.swiggy.com/checkout"
+    assert "cart_url" in comp["zomato"]
+    assert comp["zomato"]["cart_url"] is None

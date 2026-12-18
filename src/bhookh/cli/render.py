@@ -332,6 +332,47 @@ def _render_single_comparison(comp: RestaurantComparison, console: Console) -> N
     for warning in comp.variant_mismatch_warnings:
         console.print(f"[bold yellow]Variant Warning:[/bold yellow] {warning}")
 
+    _render_cart_links(comp, console)
+
+
+def _render_cart_links(comp: RestaurantComparison, console: Console) -> None:
+    """Render clickable and copyable per-platform cart links below a comparison table.
+
+    Args:
+        comp: Paired restaurant comparison across Swiggy Food and Zomato.
+        console: Rich ``Console`` instance.
+    """
+    if (
+        comp.swiggy.status is not PlatformQuoteStatus.AVAILABLE
+        and comp.zomato.status is not PlatformQuoteStatus.AVAILABLE
+    ):
+        return
+
+    console.print("\n[bold]Cart Links (Manual Checkout)[/bold]")
+    for quote in (comp.swiggy, comp.zomato):
+        display = _PLATFORM_DISPLAY.get(quote.platform, quote.platform.value.title())
+        line = Text()
+        line.append(f"• {display}: ", style="bold")
+        if quote.status is not PlatformQuoteStatus.AVAILABLE:
+            line.append("Unavailable", style="dim")
+        elif quote.cart_url:
+            line.append(
+                f"Open {display} Cart",
+                style=f"bold cyan underline link {quote.cart_url}",
+            )
+            line.append(" — ", style="dim")
+            line.append(quote.cart_url, style="cyan")
+            if quote.missing_items:
+                line.append(" (partial cart — some items unavailable)", style="yellow")
+        else:
+            line.append(
+                f"No direct link returned — open the {display} app manually to check out.",
+                style="dim",
+            )
+            if quote.missing_items:
+                line.append(" (partial cart — some items unavailable)", style="yellow")
+        console.print(line)
+
 
 def render_comparison_result(
     result: ComparisonResult,

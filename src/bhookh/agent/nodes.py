@@ -79,6 +79,8 @@ Strict Rules:
    - Fetch available coupons and apply the single best eligible coupon (excluding bank/card/UPI-only offers).
    - Read the live cart breakdown (item subtotal, packaging, delivery fee, surge fee, platform fee, GST/taxes,
      applied coupon discount, and final payable total in INR).
+   - If the cart tools return a direct cart or checkout URL/deep link, record it verbatim in `cart_url`.
+     NEVER invent, guess, or fabricate a URL; if no URL is returned by the tools, set `cart_url` to `null`.
    - Leave the compared items in the cart so the user can check out manually later.
    - If an item is out of stock or missing, record its name in `missing_items`.
 4. For craving discovery, find up to 3 top matching restaurant/dish options respecting budget, dietary,

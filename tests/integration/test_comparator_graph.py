@@ -38,6 +38,7 @@ def _quote(
     discount: str = "50.00",
     eta: str = "25-30 mins",
     rating: float = 4.4,
+    cart_url: str | None = None,
 ) -> PlatformQuote:
     return PlatformQuote(
         platform=platform,
@@ -69,6 +70,7 @@ def _quote(
             else None,
             final_payable_inr=Decimal(final_payable),
         ),
+        cart_url=cart_url,
     )
 
 
@@ -468,3 +470,101 @@ async def test_us4_taskgroup_exception_group_surfaces_root_cause_in_graph() -> N
     assert comp.swiggy.status_reason is not None
     assert "Swiggy MCP connection reset" in comp.swiggy.status_reason
     assert "TaskGroup" not in comp.swiggy.status_reason
+
+
+@pytest.mark.asyncio
+async def test_cart_urls_propagate_for_both_platforms_in_specific_dish_comparison() -> None:
+    async def parser(raw: str) -> FoodQuery:
+        return FoodQuery(
+            raw_query=raw,
+            intent=QueryIntent.SPECIFIC_DISH,
+            restaurant_name="Meghana Foods",
+            items=[RequestedItem(name="Chicken Biryani", quantity=1)],
+        )
+
+    async def swiggy_fetch(p: Platform, q: FoodQuery, addr: str | None) -> PlatformWorkerOutput:
+        return PlatformWorkerOutput(
+            resolved_address_label="Home",
+            primary_quote=_quote(
+                Platform.SWIGGY,
+                "Meghana Foods",
+                "348.00",
+                cart_url="https://www.swiggy.com/checkout",
+            ),
+        )
+
+    async def zomato_fetch(p: Platform, q: FoodQuery, addr: str | None) -> PlatformWorkerOutput:
+        return PlatformWorkerOutput(
+            resolved_address_label="Home",
+            primary_quote=_quote(
+                Platform.ZOMATO,
+                "Meghana Foods",
+                "372.00",
+                cart_url="https://www.zomato.com/cart",
+            ),
+        )
+
+    res = await run_comparison(
+        "Chicken Biryani from Meghana Foods",
+        query_parser=parser,
+        swiggy_fetcher=swiggy_fetch,
+        zomato_fetcher=zomato_fetch,
+    )
+
+    comp = res.comparisons[0]
+    assert comp.swiggy.cart_url == "https://www.swiggy.com/checkout"
+    assert comp.zomato.cart_url == "https://www.zomato.com/cart"
+
+
+@pytest.mark.asyncio
+async def test_cart_urls_handle_single_platform_and_craving_discovery_gracefully() -> None:
+    async def parser(raw: str) -> FoodQuery:
+        return FoodQuery(
+            raw_query=raw,
+            intent=QueryIntent.CRAVING_DISCOVERY,
+            items=[RequestedItem(name="Biryani")],
+        )
+
+    async def swiggy_fetch(p: Platform, q: FoodQuery, addr: str | None) -> PlatformWorkerOutput:
+        return PlatformWorkerOutput(
+            candidates=[
+                _quote(
+                    Platform.SWIGGY,
+                    "Paradise Biryani",
+                    "310.00",
+                    cart_url="https://www.swiggy.com/checkout",
+                ),
+                _quote(
+                    Platform.SWIGGY,
+                    "Swiggy Only Spot",
+                    "295.00",
+                    cart_url="https://www.swiggy.com/checkout?r=only",
+                ),
+            ]
+        )
+
+    async def zomato_fetch(p: Platform, q: FoodQuery, addr: str | None) -> PlatformWorkerOutput:
+        return PlatformWorkerOutput(
+            candidates=[
+                _quote(
+                    Platform.ZOMATO,
+                    "Paradise Biryani",
+                    "335.00",
+                    cart_url="https://www.zomato.com/cart",
+                )
+            ]
+        )
+
+    res = await run_comparison(
+        "biryani",
+        query_parser=parser,
+        swiggy_fetcher=swiggy_fetch,
+        zomato_fetcher=zomato_fetch,
+    )
+
+    assert len(res.comparisons) == 2
+    assert res.comparisons[0].swiggy.cart_url == "https://www.swiggy.com/checkout"
+    assert res.comparisons[0].zomato.cart_url == "https://www.zomato.com/cart"
+    assert res.comparisons[1].swiggy.cart_url == "https://www.swiggy.com/checkout?r=only"
+    assert res.comparisons[1].zomato.status is PlatformQuoteStatus.NOT_LISTED
+    assert res.comparisons[1].zomato.cart_url is None
