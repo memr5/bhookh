@@ -568,3 +568,54 @@ async def test_cart_urls_handle_single_platform_and_craving_discovery_gracefully
     assert res.comparisons[1].swiggy.cart_url == "https://www.swiggy.com/checkout?r=only"
     assert res.comparisons[1].zomato.status is PlatformQuoteStatus.NOT_LISTED
     assert res.comparisons[1].zomato.cart_url is None
+
+
+@pytest.mark.asyncio
+async def test_wrapped_http_429_rate_limit_isolates_fault_and_surfaces_clear_message() -> None:
+    req = httpx.Request("POST", "https://mcp.swiggy.com/food")
+    resp = httpx.Response(429, request=req)
+    rate_limit_group = ExceptionGroup(
+        "unhandled errors in a TaskGroup (1 sub-exception)",
+        [httpx.HTTPStatusError("429 Too Many Requests", request=req, response=resp)],
+    )
+
+    quote = _classify_platform_exception(Platform.SWIGGY, rate_limit_group)
+    assert quote.status is PlatformQuoteStatus.PLATFORM_ERROR
+    assert quote.status_reason is not None
+    assert "429" in quote.status_reason
+    assert "Rate limited" in quote.status_reason
+    assert "TaskGroup" not in quote.status_reason
+
+    async def parser(raw: str) -> FoodQuery:
+        return FoodQuery(
+            raw_query=raw,
+            intent=QueryIntent.SPECIFIC_DISH,
+            restaurant_name="Meghana Foods",
+            items=[RequestedItem(name="Chicken Biryani")],
+        )
+
+    async def swiggy_rate_limited(
+        p: Platform, q: FoodQuery, addr: str | None
+    ) -> PlatformWorkerOutput:
+        raise rate_limit_group
+
+    async def zomato_ok(p: Platform, q: FoodQuery, addr: str | None) -> PlatformWorkerOutput:
+        return PlatformWorkerOutput(
+            resolved_address_label="Home",
+            primary_quote=_quote(Platform.ZOMATO, "Meghana Foods", "350.00"),
+        )
+
+    res = await run_comparison(
+        "Chicken Biryani from Meghana Foods",
+        query_parser=parser,
+        swiggy_fetcher=swiggy_rate_limited,
+        zomato_fetcher=zomato_ok,
+    )
+
+    comp = res.comparisons[0]
+    assert comp.zomato.status is PlatformQuoteStatus.AVAILABLE
+    assert comp.swiggy.status is PlatformQuoteStatus.PLATFORM_ERROR
+    assert any(
+        "429" in notice and "Rate limited" in notice for notice in res.partial_availability_notices
+    )
+    assert all("TaskGroup" not in notice for notice in res.partial_availability_notices)

@@ -28,10 +28,17 @@ from bhookh.auth.models import (
     StoredPlatformAuth,
     get_platform_endpoint_config,
 )
-from bhookh.auth.provider import AuthRequiredError, AuthUrlCallback, build_oauth_provider
+from bhookh.auth.provider import AuthUrlCallback, build_oauth_provider
 from bhookh.auth.storage import FileTokenStorage
 from bhookh.config import BhookhSettings, get_settings
 from bhookh.mcp.addresses import fetch_saved_addresses
+from bhookh.mcp.errors import (
+    format_leaf_errors,
+    format_rate_limit_message,
+    is_rate_limit_error,
+    is_unauthorized_error,
+    unwrap_exception_leaves,
+)
 
 SWIGGY_LOGOUT_URL = "https://mcp.swiggy.com/auth/logout"
 _DEFAULT_NON_INTERACTIVE_REDIRECT = f"http://{CALLBACK_HOST}:8765/callback"
@@ -260,15 +267,17 @@ class AuthService:
                 addresses=locations,
                 detail=detail,
             )
-        except OAuthCallbackError as exc:
-            return PlatformAuthReport(
-                platform=platform,
-                status=AuthStatus.EXPIRED,
-                mcp_url=str(config.mcp_url),
-                detail=str(exc),
-            )
         except Exception as exc:
-            if _is_redirect_rejection(exc):
+            leaves = unwrap_exception_leaves(exc) or [exc]
+            for leaf in leaves:
+                if isinstance(leaf, OAuthCallbackError):
+                    return PlatformAuthReport(
+                        platform=platform,
+                        status=AuthStatus.EXPIRED,
+                        mcp_url=str(config.mcp_url),
+                        detail=str(leaf),
+                    )
+            if any(_is_redirect_rejection(leaf) for leaf in leaves):
                 hint = (
                     f"Server rejected redirect URI '{chosen_redirect_uri}'. "
                     f"Retry with: bhookh auth login {platform.value} "
@@ -280,11 +289,18 @@ class AuthService:
                     mcp_url=str(config.mcp_url),
                     detail=hint,
                 )
+            if is_rate_limit_error(leaves):
+                return PlatformAuthReport(
+                    platform=platform,
+                    status=AuthStatus.UNREACHABLE,
+                    mcp_url=str(config.mcp_url),
+                    detail=format_rate_limit_message(platform),
+                )
             return PlatformAuthReport(
                 platform=platform,
                 status=AuthStatus.UNREACHABLE,
                 mcp_url=str(config.mcp_url),
-                detail=f"Authentication failed: {exc}",
+                detail=f"Authentication failed: {format_leaf_errors(leaves)}",
             )
         finally:
             if server is not None:
@@ -399,23 +415,33 @@ class AuthService:
                 addresses=locations,
                 detail=detail,
             )
-        except AuthRequiredError:
-            return PlatformAuthReport(
-                platform=platform,
-                status=AuthStatus.EXPIRED,
-                mcp_url=str(config.mcp_url),
-                has_refresh_token=has_refresh,
-                expires_at=expires_at,
-                detail=f"Session expired. Run `bhookh auth login {platform.value}`.",
-            )
         except Exception as exc:
+            leaves = unwrap_exception_leaves(exc) or [exc]
+            if is_unauthorized_error(leaves):
+                return PlatformAuthReport(
+                    platform=platform,
+                    status=AuthStatus.EXPIRED,
+                    mcp_url=str(config.mcp_url),
+                    has_refresh_token=has_refresh,
+                    expires_at=expires_at,
+                    detail=f"Session expired. Run `bhookh auth login {platform.value}`.",
+                )
+            if is_rate_limit_error(leaves):
+                return PlatformAuthReport(
+                    platform=platform,
+                    status=AuthStatus.UNREACHABLE,
+                    mcp_url=str(config.mcp_url),
+                    has_refresh_token=has_refresh,
+                    expires_at=expires_at,
+                    detail=format_rate_limit_message(platform),
+                )
             return PlatformAuthReport(
                 platform=platform,
                 status=AuthStatus.UNREACHABLE,
                 mcp_url=str(config.mcp_url),
                 has_refresh_token=has_refresh,
                 expires_at=expires_at,
-                detail=f"Connection error: {exc}",
+                detail=f"Connection error: {format_leaf_errors(leaves)}",
             )
 
     async def refresh(self, platform: Platform) -> PlatformAuthReport:

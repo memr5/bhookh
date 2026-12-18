@@ -21,6 +21,13 @@ from bhookh.auth.provider import AuthRequiredError
 from bhookh.config import BhookhSettings, get_settings
 from bhookh.mcp.addresses import fetch_saved_addresses, resolve_delivery_location
 from bhookh.mcp.client import load_filtered_platform_tools, open_platform_mcp_session
+from bhookh.mcp.errors import (
+    format_leaf_errors,
+    format_rate_limit_message,
+    is_rate_limit_error,
+    is_unauthorized_error,
+    unwrap_exception_leaves,
+)
 from bhookh.models.comparison import (
     DEFAULT_DISCLAIMER,
     ComparisonResult,
@@ -178,23 +185,6 @@ def _normalize_restaurant_key(name: str | None) -> str:
     return re.sub(r"[^a-z0-9]+", " ", base.lower()).strip()
 
 
-def _unwrap_exception_leaves(exc: BaseException) -> list[BaseException]:
-    """Recursively flatten a ``BaseExceptionGroup`` into its leaf exceptions.
-
-    Args:
-        exc: Raised exception or exception group.
-
-    Returns:
-        Flat list of leaf exceptions in traversal order.
-    """
-    if isinstance(exc, BaseExceptionGroup):
-        leaves: list[BaseException] = []
-        for sub in exc.exceptions:
-            leaves.extend(_unwrap_exception_leaves(sub))
-        return leaves
-    return [exc]
-
-
 def _classify_platform_exception(platform: Platform, exc: BaseException) -> PlatformQuote:
     """Classify a platform worker exception into a safe ``PlatformQuote``.
 
@@ -205,7 +195,7 @@ def _classify_platform_exception(platform: Platform, exc: BaseException) -> Plat
     Returns:
         ``PlatformQuote`` with ``AUTH_REQUIRED`` or ``PLATFORM_ERROR`` status.
     """
-    leaves = _unwrap_exception_leaves(exc) or [exc]
+    leaves = unwrap_exception_leaves(exc) or [exc]
     for leaf in leaves:
         if isinstance(leaf, AuthRequiredError):
             return PlatformQuote(
@@ -220,20 +210,24 @@ def _classify_platform_exception(platform: Platform, exc: BaseException) -> Plat
                 status_reason=f"Session expired (401). Run 'bhookh auth login {platform.value}' to reconnect.",
             )
 
-    for leaf in leaves:
-        err_text = str(leaf).lower()
-        if "401" in err_text or "unauthorized" in err_text or "token expired" in err_text:
-            return PlatformQuote(
-                platform=platform,
-                status=PlatformQuoteStatus.AUTH_REQUIRED,
-                status_reason=f"Session expired. Run 'bhookh auth login {platform.value}' to reconnect.",
-            )
+    if is_rate_limit_error(leaves):
+        return PlatformQuote(
+            platform=platform,
+            status=PlatformQuoteStatus.PLATFORM_ERROR,
+            status_reason=format_rate_limit_message(platform),
+        )
 
-    detail = "; ".join(dict.fromkeys(str(leaf) or type(leaf).__name__ for leaf in leaves))
+    if is_unauthorized_error(leaves):
+        return PlatformQuote(
+            platform=platform,
+            status=PlatformQuoteStatus.AUTH_REQUIRED,
+            status_reason=f"Session expired. Run 'bhookh auth login {platform.value}' to reconnect.",
+        )
+
     return PlatformQuote(
         platform=platform,
         status=PlatformQuoteStatus.PLATFORM_ERROR,
-        status_reason=f"{platform.value.title()} lookup failed: {detail}",
+        status_reason=f"{platform.value.title()} lookup failed: {format_leaf_errors(leaves)}",
     )
 
 
