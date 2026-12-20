@@ -10,9 +10,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from langchain_core.tools import StructuredTool
 from langchain_google_genai._function_utils import convert_to_genai_function_declarations
+from langchain_mcp_adapters.interceptors import MCPToolCallRequest
+from mcp.types import CallToolResult, TextContent
 
 from bhookh.auth.models import Platform
-from bhookh.mcp.client import load_filtered_platform_tools, sanitize_tool_json_schema
+from bhookh.mcp.client import (
+    load_filtered_platform_tools,
+    sanitize_tool_json_schema,
+    swiggy_structured_content_interceptor,
+)
 
 
 def _swiggy_search_menu_schema() -> dict[str, Any]:
@@ -286,3 +292,144 @@ def test_sanitize_tool_json_schema_strips_additional_properties_without_warnings
     declarations = [decl for gt in genai_tools for decl in (gt.function_declarations or [])]
     assert [decl.name for decl in declarations] == ["search_with_extra_props"]
     assert not any("additionalProperties" in rec.message for rec in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_swiggy_interceptor_appends_search_menu_addon_constraints() -> None:
+    raw_result = CallToolResult(
+        content=[TextContent(type="text", text='Found 1 menu item for "BMT":\n1. B.m.t Sandwich')],
+        structuredContent={
+            "items": [
+                {
+                    "menu_item_id": "204032944",
+                    "name": "B.m.t Sandwich",
+                    "inStock": 1,
+                    "addons": [
+                        {
+                            "groupId": "314224077",
+                            "groupName": "Choice Of Bread 15cm",
+                            "minAddons": 1,
+                            "maxAddons": 1,
+                        },
+                        {
+                            "groupId": "314224081",
+                            "groupName": "Make Your Sub Extra Yummy",
+                            "minAddons": None,
+                            "maxAddons": 4,
+                        },
+                    ],
+                },
+                "skip-non-dict",
+            ]
+        },
+        isError=False,
+    )
+    request = MCPToolCallRequest(
+        name="search_menu",
+        args={"query": "BMT"},
+        server_name="swiggy",
+    )
+
+    async def _handler(_req: MCPToolCallRequest) -> CallToolResult:
+        return raw_result
+
+    out = await swiggy_structured_content_interceptor(request, _handler)
+    assert isinstance(out, CallToolResult)
+    assert out.isError is False
+    assert out.structuredContent == raw_result.structuredContent
+    assert len(out.content) == 2
+    assert isinstance(out.content[0], TextContent)
+    assert 'Found 1 menu item for "BMT":' in out.content[0].text
+    assert isinstance(out.content[1], TextContent)
+    summary = out.content[1].text
+    assert "B.m.t Sandwich (ID: 204032944, inStock: 1)" in summary
+    assert "[REQUIRED] Choice Of Bread 15cm (group:314224077): min=1, max=1" in summary
+    assert "[optional] Make Your Sub Extra Yummy (group:314224081): min=0, max=4" in summary
+
+
+@pytest.mark.asyncio
+async def test_swiggy_interceptor_converts_hidden_cart_failure_to_error() -> None:
+    raw_result = CallToolResult(
+        content=[TextContent(type="text", text="Cart updated.\nCart is empty.")],
+        structuredContent={
+            "statusCode": 1,
+            "statusMessage": "Restaurant may have removed the item(s) from their menu.",
+            "titleMessage": "Apologies! one or more items in your cart are no longer available",
+            "errorCodes": ["INVALID_ADDON"],
+            "successful": False,
+            "data": None,
+        },
+        isError=False,
+    )
+    request = MCPToolCallRequest(
+        name="update_food_cart",
+        args={"restaurantId": "1398251"},
+        server_name="swiggy",
+    )
+
+    async def _handler(_req: MCPToolCallRequest) -> CallToolResult:
+        return raw_result
+
+    out = await swiggy_structured_content_interceptor(request, _handler)
+    assert isinstance(out, CallToolResult)
+    assert out.isError is True
+    assert out.structuredContent == raw_result.structuredContent
+    assert len(out.content) == 1
+    assert isinstance(out.content[0], TextContent)
+    text = out.content[0].text
+    assert "Swiggy cart update failed." in text
+    assert "statusCode=1" in text
+    assert "INVALID_ADDON" in text
+    assert "Restaurant may have removed the item(s) from their menu." in text
+    assert "group_id" in text
+    assert "choice_id" in text
+    assert "Cart is empty." not in text
+
+
+@pytest.mark.asyncio
+async def test_swiggy_interceptor_passes_through_cart_success_and_other_tools() -> None:
+    ok_cart = CallToolResult(
+        content=[TextContent(type="text", text="Cart updated.\nItems (1): B.m.t Sandwich")],
+        structuredContent={"statusCode": 0, "statusMessage": "CART_UPDATED_SUCCESSFULLY"},
+        isError=False,
+    )
+    req_cart = MCPToolCallRequest(name="update_food_cart", args={}, server_name="swiggy")
+    assert (
+        await swiggy_structured_content_interceptor(req_cart, AsyncMock(return_value=ok_cart))
+        is ok_cart
+    )
+
+    other = CallToolResult(
+        content=[TextContent(type="text", text="ok")],
+        structuredContent={"statusCode": 1},
+        isError=False,
+    )
+    req_other = MCPToolCallRequest(name="search_restaurants", args={}, server_name="swiggy")
+    assert (
+        await swiggy_structured_content_interceptor(req_other, AsyncMock(return_value=other))
+        is other
+    )
+
+    already_err = CallToolResult(
+        content=[TextContent(type="text", text="boom")],
+        structuredContent={"statusCode": 1},
+        isError=True,
+    )
+    assert (
+        await swiggy_structured_content_interceptor(req_cart, AsyncMock(return_value=already_err))
+        is already_err
+    )
+
+
+@pytest.mark.asyncio
+async def test_load_filtered_platform_tools_registers_interceptor_only_for_swiggy() -> None:
+    mock_session = MagicMock()
+    mock_load = AsyncMock(return_value=[])
+    with patch("bhookh.mcp.client.load_mcp_tools", new=mock_load):
+        await load_filtered_platform_tools(Platform.SWIGGY, mock_session)
+        await load_filtered_platform_tools(Platform.ZOMATO, mock_session)
+
+    swiggy_kwargs = mock_load.call_args_list[0].kwargs
+    zomato_kwargs = mock_load.call_args_list[1].kwargs
+    assert swiggy_kwargs["tool_interceptors"] == [swiggy_structured_content_interceptor]
+    assert zomato_kwargs.get("tool_interceptors") is None

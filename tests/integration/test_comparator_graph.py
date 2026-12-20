@@ -8,7 +8,11 @@ import httpx
 import pytest
 
 from bhookh.agent.graph import run_comparison
-from bhookh.agent.nodes import PlatformWorkerOutput, _classify_platform_exception
+from bhookh.agent.nodes import (
+    _PLATFORM_WORKER_SYSTEM_PROMPT,
+    PlatformWorkerOutput,
+    _classify_platform_exception,
+)
 from bhookh.auth.models import Platform
 from bhookh.auth.provider import AuthRequiredError
 from bhookh.models.comparison import (
@@ -619,3 +623,18 @@ async def test_wrapped_http_429_rate_limit_isolates_fault_and_surfaces_clear_mes
         "429" in notice and "Rate limited" in notice for notice in res.partial_availability_notices
     )
     assert all("TaskGroup" not in notice for notice in res.partial_availability_notices)
+
+
+def test_platform_worker_prompt_formats_cleanly_and_handles_required_addons() -> None:
+    rendered = _PLATFORM_WORKER_SYSTEM_PROMPT.format(
+        platform_name="Swiggy Food",
+        address_label="Home",
+    )
+
+    assert "Swiggy Food" in rendered
+    assert "Home" in rendered
+    assert "{group_id, choice_id}" in rendered
+    assert "[REQUIRED]" in rendered
+    assert "INVALID_ADDON" in rendered
+    assert "platform_error" in rendered
+    assert "out_of_stock" in rendered

@@ -83,13 +83,21 @@ Strict Rules:
    on search, menu, and cart tool calls instead of redundantly calling `get_addresses`.
 3. Search for the requested restaurant/dish(es). For specific dishes or multi-item meals:
    - Flush/update the cart with the exact requested items and quantities.
+   - For customizable items with mandatory addon groups (`[REQUIRED]`, `min >= 1`), include valid
+     selections matching the chosen variant for every required group (send `{{group_id, choice_id}}`
+     in snake_case). Honor explicit user preferences first; otherwise pick the minimum required
+     number of ₹0 (free) options, or the lowest-priced valid option(s) if no ₹0 option exists.
    - Fetch available coupons and apply the single best eligible coupon (excluding bank/card/UPI-only offers).
    - Read the live cart breakdown (item subtotal, packaging, delivery fee, surge fee, platform fee, GST/taxes,
      applied coupon discount, and final payable total in INR).
    - If the cart tools return a direct cart or checkout URL/deep link, record it verbatim in `cart_url`.
      NEVER invent, guess, or fabricate a URL; if no URL is returned by the tools, set `cart_url` to `null`.
    - Leave the compared items in the cart so the user can check out manually later.
-   - If an item is out of stock or missing, record its name in `missing_items`.
+   - If an item is genuinely out of stock (`inStock: 0`) or missing from the menu, record its name in `missing_items`.
+   - If an item is listed as in stock (`inStock: 1`) but cart update fails with a validation or addon
+     rejection (e.g. `INVALID_ADDON`, non-zero `statusCode`, or `successful: false`), retry with the
+     missing required addon groups; if it still fails, report `status: "platform_error"` with the actual
+     rejection reason rather than `"out_of_stock"`.
 4. For craving discovery, find up to 3 top matching restaurant/dish options respecting budget, dietary,
    cuisine, and fast-delivery constraints, computing live landed cost via cart where possible.
 5. Report accurate restaurant rating, distance, ETA, portion/variant labels, and any unavailable status
