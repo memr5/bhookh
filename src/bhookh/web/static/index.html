@@ -3,155 +3,294 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="theme-color" content="#fc8019">
+  <meta name="theme-color" content="#FAF6F0" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#12100E" media="(prefers-color-scheme: dark)">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <meta name="apple-mobile-web-app-title" content="bhookh">
-  <meta name="description" content="Compare live Swiggy Food and Zomato delivery prices side by side.">
-  <title>bhookh — Compare Swiggy &amp; Zomato Prices</title>
+  <meta name="apple-mobile-web-app-title" content="Bhookh">
+  <meta name="description" content="Compare live Swiggy Food and Zomato landed delivery prices side by side.">
+  <title>Bhookh — Compare Swiggy &amp; Zomato Prices</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%232B1B14'/%3E%3Cpath d='M26 17C24 14 28 11 26 7.5M38 16C36 13 40 10 38 6.5' fill='none' stroke='%23F59E0B' stroke-width='2.8' stroke-linecap='round'/%3E%3Ccircle cx='21.5' cy='27.5' r='7.5' fill='%23FFF4E6'/%3E%3Ccircle cx='23' cy='27.5' r='3.4' fill='%232B1B14'/%3E%3Ccircle cx='42.5' cy='27.5' r='7.5' fill='%23FFF4E6'/%3E%3Ccircle cx='41' cy='27.5' r='3.4' fill='%232B1B14'/%3E%3Cpath d='M13 38.5H51C51 50.5 43.5 55.5 32 55.5C20.5 55.5 13 50.5 13 38.5Z' fill='%23E85D2A'/%3E%3Cpath d='M20 43.5Q32 47.5 44 43.5' fill='none' stroke='%23FFF4E6' stroke-width='2.4' stroke-linecap='round' opacity='0.88'/%3E%3C/svg%3E">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
 <div class="app-shell">
-  <div id="offline-banner" class="offline-banner hidden" role="status" aria-live="polite">You are offline — live prices require an internet connection</div>
-  <header class="top-bar">
-    <button id="address-trigger" class="address-trigger" type="button" aria-haspopup="dialog" aria-controls="address-sheet">
-      <span class="pin-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-7-5.6-7-11a7 7 0 1 1 14 0c0 5.4-7 11-7 11Z"/><circle cx="12" cy="10" r="2.6"/></svg></span>
-      <span class="address-meta">
-        <span class="address-label-row"><span id="active-address-label" class="address-label">Platform default</span><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></span>
-        <span id="active-address-sub" class="address-sub">Tap to choose address &amp; status</span>
-      </span>
-    </button>
-    <div id="status-badges" class="status-badges" aria-label="Platform connection status">
-      <button id="badge-swiggy" class="status-badge status-loading" type="button" title="Swiggy Food status"><span class="status-dot"></span><span>Swiggy</span></button>
-      <button id="badge-zomato" class="status-badge status-loading" type="button" title="Zomato status"><span class="status-dot"></span><span>Zomato</span></button>
+  <header id="site-header" class="site-header">
+    <div id="offline-banner" class="offline-banner hidden" role="status" aria-live="polite">
+      You are offline — live prices require an internet connection
+    </div>
+    <div class="header-inner">
+      <div class="header-top-row">
+        <a href="/" class="brand-link" aria-label="Bhookh home">
+          <svg class="bowl-smile-mark" viewBox="0 0 384 130" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Bhookh Bowl Smile logo">
+            <path fill="var(--brand-cocoa)" fill-rule="evenodd" d="M 22 30 H 54 C 68 30 75 37 75 48 C 75 56 70 61 63 63 C 73 65 79 72 79 81 C 79 93 70 100 55 100 H 22 C 19 100 17 98 17 95 V 35 C 17 32 19 30 22 30 Z M 35 44 V 57 H 51 C 56 57 59 54 59 50.5 C 59 47 56 44 51 44 H 35 Z M 35 70 V 86 H 53 C 58 86 62 83 62 78 C 62 73 58 70 53 70 H 35 Z"/>
+            <path fill="var(--brand-cocoa)" d="M 94 28 C 94 25 96 23 99 23 H 105 C 108 23 110 25 110 28 V 54 C 114 49 121 46 128 46 C 141 46 148 54 148 68 V 95 C 148 98 146 100 143 100 H 137 C 134 100 132 98 132 95 V 70 C 132 63 128 59 122 59 C 115 59 110 64 110 72 V 95 C 110 98 108 100 105 100 H 99 C 96 100 94 98 94 95 V 28 Z"/>
+            <path class="bs-steam-1" d="M 183 30 C 179 25 187 20 183 14" fill="none" stroke="var(--brand-steam)" stroke-width="4.2" stroke-linecap="round"/>
+            <path class="bs-steam-2" d="M 205 28 C 201 23 209 18 205 12" fill="none" stroke="var(--brand-steam)" stroke-width="4.2" stroke-linecap="round"/>
+            <g class="bs-eye">
+              <circle cx="174" cy="54" r="16" fill="var(--brand-cocoa)"/>
+              <circle cx="174" cy="54" r="7.2" fill="var(--brand-eye-bg)"/>
+              <circle cx="176" cy="53" r="3" fill="var(--brand-pupil)"/>
+            </g>
+            <g class="bs-eye">
+              <circle cx="216" cy="54" r="16" fill="var(--brand-cocoa)"/>
+              <circle cx="216" cy="54" r="7.2" fill="var(--brand-eye-bg)"/>
+              <circle cx="214" cy="53" r="3" fill="var(--brand-pupil)"/>
+            </g>
+            <path d="M 159 77 H 231 C 231 99 216 109 195 109 C 174 109 159 99 159 77 Z" fill="var(--brand-bowl)"/>
+            <path d="M 182 108 H 208 C 208 112.5 205 114 202 114 H 188 C 185 114 182 112.5 182 108 Z" fill="var(--brand-bowl-foot)"/>
+            <path d="M 171 84 Q 195 91 219 84" fill="none" stroke="var(--brand-rim)" stroke-width="3.2" stroke-linecap="round" opacity="0.88"/>
+            <path fill="var(--brand-cocoa)" d="M 248 28 C 248 25 250 23 253 23 H 259 C 262 23 264 25 264 28 V 68 L 281 49 C 283 47 285 46 288 46 H 295 C 298 46 299 49 297 52 L 278 72 L 299 95 C 301 97 300 100 296 100 H 289 C 286 100 284 99 282 97 L 264 76 V 95 C 264 98 262 100 259 100 H 253 C 250 100 248 98 248 95 V 28 Z"/>
+            <path fill="var(--brand-cocoa)" d="M 310 28 C 310 25 312 23 315 23 H 321 C 324 23 326 25 326 28 V 54 C 330 49 337 46 344 46 C 357 46 364 54 364 68 V 95 C 364 98 362 100 359 100 H 353 C 350 100 348 98 348 95 V 70 C 348 63 344 59 338 59 C 331 59 326 64 326 72 V 95 C 326 98 324 100 321 100 H 315 C 312 100 310 98 310 95 V 28 Z"/>
+          </svg>
+        </a>
+
+        <button id="address-trigger" class="address-trigger" type="button" aria-haspopup="dialog" aria-controls="address-sheet">
+          <span class="pin-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 21s-7-5.6-7-11a7 7 0 1 1 14 0c0 5.4-7 11-7 11Z"/>
+              <circle cx="12" cy="10" r="2.6"/>
+            </svg>
+          </span>
+          <span class="address-meta">
+            <span class="address-label-row">
+              <span id="active-address-label" class="address-label">Platform default</span>
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m6 9 6 6 6-6"/>
+              </svg>
+            </span>
+            <span id="active-address-sub" class="address-sub">Address &amp; accounts</span>
+          </span>
+          <span class="header-status-dots" aria-hidden="true">
+            <span id="badge-swiggy" class="mini-status-dot status-loading" title="Swiggy Food status"></span>
+            <span id="badge-zomato" class="mini-status-dot status-loading" title="Zomato status"></span>
+          </span>
+        </button>
+      </div>
+
+      <form id="search-form" class="search-form" novalidate role="search" aria-label="Compare food delivery prices">
+        <div class="search-input-wrap">
+          <svg class="search-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"/>
+            <path d="m20 20-3.5-3.5"/>
+          </svg>
+          <input id="query-input" class="search-input" type="search" inputmode="search" autocomplete="off" enterkeyhint="search" placeholder="Search dish or restaurant…" aria-label="Food comparison query">
+          <button id="query-clear" class="query-clear hidden" type="button" aria-label="Clear search query">×</button>
+          <button id="search-submit" class="search-submit" type="submit">Compare</button>
+        </div>
+        <p id="query-error" class="inline-error hidden" role="alert"></p>
+      </form>
     </div>
   </header>
-  <section class="search-section" aria-label="Search food prices">
-    <form id="search-form" class="search-form" novalidate>
-      <div class="search-input-wrap">
-        <span class="brand-mark" aria-hidden="true">b</span>
-        <input id="query-input" class="search-input" type="search" inputmode="search" autocomplete="off" enterkeyhint="search" placeholder="Try “Chicken Biryani from Meghana Foods”" aria-label="Food comparison query">
-        <button id="search-submit" class="search-submit" type="submit" aria-label="Compare prices">Compare</button>
-      </div>
-      <p id="query-error" class="inline-error hidden" role="alert"></p>
-    </form>
-    <div class="filter-chips" role="group" aria-label="Quick filters">
-      <button id="chip-veg" class="chip" type="button" aria-pressed="false"><span class="diet-dot diet-veg" aria-hidden="true"></span>Veg</button>
-      <button id="chip-budget" class="chip" type="button" aria-pressed="false" aria-expanded="false" aria-controls="budget-panel"><span id="chip-budget-label">Budget cap</span></button>
-      <button id="chip-fast" class="chip" type="button" aria-pressed="false">⚡ Fast Delivery</button>
-    </div>
-    <div id="budget-panel" class="budget-panel hidden" role="region" aria-label="Budget cap selector">
-      <div class="budget-presets">
-        <button class="budget-preset" type="button" data-budget="250">₹250</button>
-        <button class="budget-preset" type="button" data-budget="400">₹400</button>
-        <button class="budget-preset" type="button" data-budget="600">₹600</button>
-        <button class="budget-preset" type="button" data-budget="">Clear</button>
-      </div>
-      <div class="budget-custom-row">
-        <label for="budget-input" class="sr-only">Custom max budget in INR</label>
-        <input id="budget-input" class="budget-input" type="number" min="1" step="1" inputmode="numeric" placeholder="Custom ₹ max">
-        <button id="budget-apply" class="btn-secondary btn-sm" type="button">Apply</button>
-      </div>
-    </div>
-  </section>
+
   <main id="main-content" class="main-content">
     <section id="zero-auth-notice" class="banner banner-setup hidden" aria-live="polite">
-      <div class="banner-title">No platforms connected yet</div>
-      <p class="banner-body">Sign in on your machine using the CLI, then tap Refresh in the address sheet:</p>
-      <div class="code-stack"><code>bhookh auth login swiggy</code><code>bhookh auth login zomato</code></div>
+      <div class="banner-title">Connect your delivery accounts</div>
+      <p class="banner-body">Two quick steps to compare live Swiggy Food &amp; Zomato cart totals:</p>
+      <ol class="onboarding-steps">
+        <li>
+          <span>Run sign-in on your machine:</span>
+          <div class="copy-cmd-list">
+            <div class="copy-cmd-row">
+              <code>bhookh auth login swiggy</code>
+              <button class="btn-copy" type="button" data-copy="bhookh auth login swiggy">Copy</button>
+            </div>
+            <div class="copy-cmd-row">
+              <code>bhookh auth login zomato</code>
+              <button class="btn-copy" type="button" data-copy="bhookh auth login zomato">Copy</button>
+            </div>
+          </div>
+        </li>
+        <li>
+          <span>Verify connection:</span>
+          <button id="onboarding-check-status" class="btn-secondary btn-sm" type="button">Check status</button>
+        </li>
+      </ol>
     </section>
+
     <section id="recent-section" class="recent-section hidden" aria-label="Recent searches">
-      <div class="section-row"><h2 class="section-title">Recent searches</h2><button id="clear-recent" class="link-btn" type="button">Clear recent searches</button></div>
+      <div class="section-row">
+        <h2 class="section-title">Recent searches</h2>
+        <button id="clear-recent" class="link-btn" type="button">Clear</button>
+      </div>
       <div id="recent-chips" class="recent-chips"></div>
     </section>
-    <section id="welcome-state" class="welcome-state">
-      <div class="welcome-card">
-        <div class="welcome-icon" aria-hidden="true">₹</div>
-        <h1 class="welcome-title">Compare real cart totals</h1>
-        <p class="welcome-text">Type a dish, restaurant, or multi-item meal. We check Swiggy Food and Zomato in parallel—including fees, GST, and best coupons.</p>
-        <div class="suggestion-list" aria-label="Example searches">
-          <button class="suggestion-chip" type="button" data-query="Chicken Biryani from Meghana Foods">Chicken Biryani from Meghana Foods</button>
-          <button class="suggestion-chip" type="button" data-query="Masala Dosa and Filter Coffee">Masala Dosa and Filter Coffee</button>
-          <button class="suggestion-chip" type="button" data-query="Paneer Tikka Roll under 350">Paneer Tikka Roll under 350</button>
+
+    <section id="idle-prompt" class="idle-prompt">
+      <p class="idle-prompt-text">Enter a dish, restaurant, or multi-item meal above to compare live Swiggy Food &amp; Zomato cart totals.</p>
+    </section>
+
+    <button id="address-mismatch-banner" class="banner banner-mismatch hidden" type="button" aria-live="polite">
+      <span class="mismatch-icon" aria-hidden="true">⚠</span>
+      <span class="mismatch-copy">
+        <strong class="banner-title">Different delivery addresses detected</strong>
+        <span id="address-mismatch-detail" class="banner-body"></span>
+      </span>
+      <span class="mismatch-cta">Fix</span>
+    </button>
+
+    <section id="progress-section" class="race-card hidden" aria-live="polite" aria-label="Live comparison progress">
+      <div class="race-header">
+        <div class="race-title-group">
+          <span class="pulse-dot" aria-hidden="true"></span>
+          <div>
+            <div id="progress-message" class="race-message">Understanding your craving…</div>
+            <div id="progress-sub" class="race-sub">Checking Swiggy Food &amp; Zomato in parallel</div>
+          </div>
+        </div>
+        <div class="race-controls">
+          <span id="race-elapsed" class="race-elapsed" aria-label="Elapsed time">0s</span>
+          <button id="cancel-compare" class="btn-secondary btn-sm" type="button">Cancel</button>
+        </div>
+      </div>
+
+      <div class="race-lanes">
+        <div id="lane-swiggy" class="race-lane lane-swiggy" data-state="waiting">
+          <div class="race-lane-head">
+            <span class="platform-tag platform-tag-swiggy">Swiggy</span>
+            <span id="lane-swiggy-status" class="race-lane-status">Queued</span>
+          </div>
+          <div class="race-track" aria-hidden="true"><div class="race-bar"></div></div>
+        </div>
+        <div id="lane-zomato" class="race-lane lane-zomato" data-state="waiting">
+          <div class="race-lane-head">
+            <span class="platform-tag platform-tag-zomato">Zomato</span>
+            <span id="lane-zomato-status" class="race-lane-status">Queued</span>
+          </div>
+          <div class="race-track" aria-hidden="true"><div class="race-bar"></div></div>
+        </div>
+      </div>
+
+      <p id="race-wait-note" class="race-wait-note hidden"></p>
+      <p id="race-cue" class="race-cue"></p>
+    </section>
+
+    <section id="skeleton-section" class="skeleton-list hidden" aria-hidden="true">
+      <div class="skeleton-card">
+        <div class="sk-line sk-title"></div>
+        <div class="sk-line sk-sub"></div>
+        <div class="sk-line sk-banner"></div>
+        <div class="sk-grid">
+          <div class="sk-box"></div>
+          <div class="sk-box"></div>
+        </div>
+      </div>
+      <div class="skeleton-card">
+        <div class="sk-line sk-title"></div>
+        <div class="sk-line sk-sub"></div>
+        <div class="sk-grid">
+          <div class="sk-box"></div>
+          <div class="sk-box"></div>
         </div>
       </div>
     </section>
-    <section id="progress-section" class="progress-card hidden" aria-live="polite" aria-label="Comparison progress">
-      <div class="progress-header"><span class="pulse-dot" aria-hidden="true"></span><span id="progress-message" class="progress-message">Understanding your craving and filters…</span></div>
-      <ol class="stepper">
-        <li class="step" data-stage="parsing"><span class="step-dot"></span><span>Parse</span></li>
-        <li class="step" data-stage="checking_swiggy"><span class="step-dot"></span><span>Swiggy</span></li>
-        <li class="step" data-stage="checking_zomato"><span class="step-dot"></span><span>Zomato</span></li>
-        <li class="step" data-stage="synthesizing"><span class="step-dot"></span><span>Compare</span></li>
-      </ol>
-    </section>
-    <section id="skeleton-section" class="skeleton-list hidden" aria-hidden="true">
-      <div class="skeleton-card"><div class="sk-line sk-title"></div><div class="sk-line sk-sub"></div><div class="sk-grid"><div class="sk-box"></div><div class="sk-box"></div></div><div class="sk-line sk-pill"></div></div>
-      <div class="skeleton-card"><div class="sk-line sk-title"></div><div class="sk-line sk-sub"></div><div class="sk-grid"><div class="sk-box"></div><div class="sk-box"></div></div></div>
-    </section>
+
     <section id="error-banner" class="banner banner-error hidden" role="alert">
       <div class="banner-title">Comparison interrupted</div>
       <p id="error-message" class="banner-body"></p>
       <button id="retry-btn" class="btn-primary btn-sm" type="button">Retry comparison</button>
     </section>
+
     <section id="refusal-banner" class="banner banner-readonly hidden" role="status">
       <div class="banner-title">Read-only mode</div>
       <p id="refusal-message" class="banner-body"></p>
     </section>
+
     <section id="clarification-card" class="clarification-card hidden" role="region" aria-label="Clarification needed">
       <div class="banner-title">Quick clarification needed</div>
       <p id="clarification-question" class="banner-body"></p>
       <form id="clarification-form" class="clarification-form" novalidate>
-        <input id="clarification-input" class="search-input" type="text" autocomplete="off" placeholder="Type your answer…">
+        <input id="clarification-input" class="field-input" type="text" autocomplete="off" placeholder="Type your answer…">
         <button class="btn-primary btn-sm" type="submit">Send</button>
       </form>
       <p id="clarification-error" class="inline-error hidden" role="alert"></p>
     </section>
+
     <section id="notices-section" class="notices-list hidden" aria-label="Availability notices"></section>
-    <div id="resolved-address-bar" class="resolved-address hidden"></div>
-    <section id="results-section" class="results-list hidden" aria-live="polite" aria-label="Comparison results"></section>
-    <footer id="disclaimer-box" class="disclaimer hidden"><p id="disclaimer-text"></p></footer>
+
+    <div id="results-toolbar" class="results-toolbar hidden">
+      <div id="resolved-address-bar" class="resolved-address hidden"></div>
+      <div id="sort-bar" class="sort-bar hidden" role="group" aria-label="Sort comparison results">
+        <button class="sort-chip is-active" type="button" data-sort="savings" aria-pressed="true">Biggest savings</button>
+        <button class="sort-chip" type="button" data-sort="total" aria-pressed="false">Lowest total</button>
+        <button class="sort-chip" type="button" data-sort="eta" aria-pressed="false">Fastest ETA</button>
+      </div>
+    </div>
+
+    <section id="results-section" class="results-list hidden" aria-label="Comparison results"></section>
+
+    <footer id="disclaimer-box" class="disclaimer hidden">
+      <p id="disclaimer-text"></p>
+    </footer>
   </main>
 </div>
+
+<div id="verdict-dock" class="verdict-dock hidden" role="region" aria-label="Top winning deal shortcut">
+  <div class="verdict-dock-info">
+    <span id="verdict-dock-title" class="verdict-dock-title"></span>
+    <span id="verdict-dock-meta" class="verdict-dock-meta"></span>
+  </div>
+  <a id="verdict-dock-cta" class="verdict-dock-cta hidden" target="_blank" rel="noopener noreferrer">Open cart</a>
+</div>
+
 <div id="sheet-backdrop" class="sheet-backdrop hidden" aria-hidden="true"></div>
-<aside id="bill-sheet" class="bottom-sheet hidden" role="dialog" aria-modal="true" aria-labelledby="bill-sheet-title">
-  <div class="sheet-handle" aria-hidden="true"></div>
+
+<aside id="bill-sheet" class="dialog-sheet hidden" role="dialog" aria-modal="true" aria-labelledby="bill-sheet-title" tabindex="-1">
+  <div class="sheet-handle" data-drag-handle="bill-sheet" aria-hidden="true"></div>
   <div class="sheet-header">
-    <div><h2 id="bill-sheet-title" class="sheet-title">Bill breakdown</h2><p id="bill-sheet-subtitle" class="sheet-subtitle"></p></div>
-    <button class="sheet-close" type="button" data-close-sheet="bill-sheet" aria-label="Close bill breakdown">×</button>
+    <div>
+      <h2 id="bill-sheet-title" class="sheet-title">Itemized receipt</h2>
+      <p id="bill-sheet-subtitle" class="sheet-subtitle"></p>
+    </div>
+    <button class="sheet-close" type="button" data-close-sheet="bill-sheet" aria-label="Close itemized receipt">×</button>
   </div>
   <div id="bill-sheet-body" class="sheet-body"></div>
+  <div id="bill-sheet-footer" class="sheet-footer"></div>
 </aside>
-<aside id="address-sheet" class="bottom-sheet hidden" role="dialog" aria-modal="true" aria-labelledby="address-sheet-title">
-  <div class="sheet-handle" aria-hidden="true"></div>
+
+<aside id="address-sheet" class="dialog-sheet hidden" role="dialog" aria-modal="true" aria-labelledby="address-sheet-title" tabindex="-1">
+  <div class="sheet-handle" data-drag-handle="address-sheet" aria-hidden="true"></div>
   <div class="sheet-header">
-    <div><h2 id="address-sheet-title" class="sheet-title">Delivery address &amp; status</h2><p id="status-refreshed-at" class="sheet-subtitle">Not loaded yet</p></div>
-    <button class="sheet-close" type="button" data-close-sheet="address-sheet" aria-label="Close address sheet">×</button>
+    <div>
+      <h2 id="address-sheet-title" class="sheet-title">Delivery &amp; accounts</h2>
+      <p id="status-refreshed-at" class="sheet-subtitle">Checking status…</p>
+    </div>
+    <button class="sheet-close" type="button" data-close-sheet="address-sheet" aria-label="Close delivery and accounts">×</button>
   </div>
   <div class="sheet-body">
     <div id="refresh-warning" class="banner banner-amber hidden" role="status"></div>
+    <div id="sheet-align-card" class="align-card hidden"></div>
     <div class="sheet-block">
-      <div class="section-row"><h3 class="sheet-section-title">Platform connections</h3><button id="refresh-status-btn" class="btn-secondary btn-sm" type="button">Refresh</button></div>
+      <div class="section-row">
+        <h3 class="sheet-section-title">Platform connections</h3>
+        <button id="refresh-status-btn" class="btn-secondary btn-sm" type="button">Refresh</button>
+      </div>
       <div id="platform-status-list" class="platform-status-list"></div>
     </div>
     <div class="sheet-block">
       <h3 class="sheet-section-title">Saved addresses</h3>
-      <button id="use-default-address" class="address-option" type="button"><span class="address-opt-title">Platform default</span><span class="address-opt-desc">Use each platform's default saved location</span></button>
+      <button id="use-default-address" class="address-option" type="button">
+        <span class="address-opt-title">Platform default</span>
+        <span class="address-opt-desc">Use each platform's default saved location</span>
+      </button>
       <div id="saved-addresses-list" class="saved-addresses-list"></div>
     </div>
     <div class="sheet-block">
       <label for="custom-address-input" class="sheet-section-title">Custom address selector</label>
       <p class="sheet-help">Enter a label, building/society name, street substring, or address ID.</p>
       <form id="custom-address-form" class="custom-address-form" novalidate>
-        <input id="custom-address-input" class="search-input" type="text" placeholder="e.g. Prestige Shantiniketan or Home">
+        <input id="custom-address-input" class="field-input" type="text" placeholder="e.g. Prestige Shantiniketan or Home">
         <button class="btn-primary btn-sm" type="submit">Use</button>
       </form>
     </div>
   </div>
 </aside>
+
+<div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+<div id="sr-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
 <script type="module" src="/app.js"></script>
 </body>
 </html>

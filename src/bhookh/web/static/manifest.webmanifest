@@ -1,10 +1,10 @@
 {
-  "name": "bhookh",
-  "short_name": "bhookh",
+  "name": "Bhookh",
+  "short_name": "Bhookh",
   "start_url": "/",
   "display": "standalone",
-  "theme_color": "#FC8019",
-  "background_color": "#FFF8F2",
+  "theme_color": "#FAF6F0",
+  "background_color": "#FAF6F0",
   "icons": [
     {
       "src": "/icons/icon-192.png",
