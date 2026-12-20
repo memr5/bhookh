@@ -18,7 +18,10 @@ dependencies = [
     "pydantic>=2.10.0",
     "pydantic-settings>=2.10.0",
     "rich>=13.9.0",
+    "sse-starlette>=2.2.0",
+    "starlette>=0.46.0",
     "typer>=0.15.0",
+    "uvicorn>=0.34.0",
 ]
 
 [project.scripts]
