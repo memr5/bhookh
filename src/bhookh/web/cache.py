@@ -7,7 +7,6 @@ from datetime import UTC, datetime
 from typing import Protocol
 
 from bhookh.auth.models import AuthStatus, Platform, PlatformAuthReport
-from bhookh.auth.service import AuthService
 from bhookh.web.models import PlatformStatusSummary, StatusResponse
 
 
@@ -16,14 +15,14 @@ class StatusProvider(Protocol):
 
     async def status(
         self,
-        platforms: list[Platform] | None = None,
+        platforms: list[Platform],
         *,
-        offline: bool = False,
+        offline: bool,
     ) -> list[PlatformAuthReport]:
         """Return authentication reports for the requested platforms.
 
         Args:
-            platforms: Platforms to inspect, or ``None`` for defaults.
+            platforms: Platforms to inspect.
             offline: Whether to skip live network checks.
 
         Returns:
@@ -73,13 +72,13 @@ class SessionStatusCache:
     for all subsequent calls until ``refresh()`` is explicitly invoked.
     """
 
-    def __init__(self, auth_service: StatusProvider | None = None) -> None:
+    def __init__(self, auth_service: StatusProvider) -> None:
         """Initialize the cache.
 
         Args:
-            auth_service: Optional injectable status provider (defaults to ``AuthService()``).
+            auth_service: Status provider used to query platform authentication state.
         """
-        self._auth_service: StatusProvider = auth_service or AuthService()
+        self._auth_service: StatusProvider = auth_service
         self._lock = asyncio.Lock()
         self._snapshot: StatusResponse | None = None
 

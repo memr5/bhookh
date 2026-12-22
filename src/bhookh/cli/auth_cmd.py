@@ -13,6 +13,7 @@ from rich.console import Console
 from bhookh.auth.models import AuthStatus, Platform
 from bhookh.auth.service import AuthService
 from bhookh.cli.render import render_auth_reports, render_oauth_link, render_saved_addresses
+from bhookh.config import get_settings
 
 auth_app = typer.Typer(
     name="auth",
@@ -51,7 +52,7 @@ def get_auth_service() -> AuthService:
     Returns:
         Configured ``AuthService`` instance.
     """
-    return AuthService()
+    return AuthService(settings=get_settings())
 
 
 @auth_app.command("login")
@@ -165,13 +166,19 @@ def status_command(
     """
     console = Console()
     service = get_auth_service()
-    reports = asyncio.run(service.status(offline=offline))
+    reports = asyncio.run(
+        service.status(platforms=[Platform.SWIGGY, Platform.ZOMATO], offline=offline)
+    )
 
     if as_json:
         payload = [r.model_dump(mode="json") for r in reports]
         typer.echo(json.dumps(payload, indent=2))
     else:
-        render_auth_reports(reports, console=console)
+        render_auth_reports(
+            reports,
+            console=console,
+            title="bhookh Platform Authentication Status",
+        )
 
     if any(r.status is not AuthStatus.CONNECTED for r in reports):
         raise typer.Exit(code=1)

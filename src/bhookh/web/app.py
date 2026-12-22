@@ -16,9 +16,11 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from bhookh.web.cache import SessionStatusCache, StatusProvider
+from bhookh.auth.service import AuthService
+from bhookh.config import BhookhSettings
+from bhookh.web.cache import SessionStatusCache
 from bhookh.web.models import CompareRequest
-from bhookh.web.streaming import GraphBuilderFn, stream_comparison
+from bhookh.web.streaming import stream_comparison
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 ICONS_DIR = STATIC_DIR / "icons"
@@ -78,21 +80,19 @@ def _serve_static_file(filename: str) -> Response:
 
 def create_web_app(
     *,
-    auth_service: StatusProvider | None = None,
-    graph_builder: GraphBuilderFn | None = None,
-    model_name: str | None = None,
+    settings: BhookhSettings,
+    model_name: str,
 ) -> Starlette:
     """Build the Starlette ASGI application for the price comparison PWA.
 
     Args:
-        auth_service: Optional injectable status provider for ``SessionStatusCache``.
-        graph_builder: Optional injectable LangGraph builder callable for testing.
-        model_name: Optional LLM model override forwarded to the comparator workflow.
+        settings: Application settings used to construct auth services and run comparisons.
+        model_name: LLM model identifier forwarded to the comparator workflow.
 
     Returns:
         Configured Starlette ASGI application instance.
     """
-    status_cache = SessionStatusCache(auth_service=auth_service)
+    status_cache = SessionStatusCache(auth_service=AuthService(settings=settings))
 
     async def health(request: Request) -> JSONResponse:
         del request
@@ -125,8 +125,8 @@ def create_web_app(
         async def _event_stream() -> AsyncIterator[dict[str, str]]:
             async for event in stream_comparison(
                 compare_req,
-                graph_builder=graph_builder,
                 model_name=model_name,
+                settings=settings,
             ):
                 yield {
                     "event": event.event,

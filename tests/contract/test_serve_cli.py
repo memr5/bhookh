@@ -36,8 +36,9 @@ def test_serve_command_forwards_custom_host_port_and_model(monkeypatch) -> None:
     monkeypatch.setattr("bhookh.cli.serve_cmd.uvicorn.run", mock_run)
     captured_model: list[str | None] = []
 
-    def _fake_create_web_app(*, model_name: str | None = None):
+    def _fake_create_web_app(*, settings, model_name: str):
         captured_model.append(model_name)
+        assert settings is not None
         return MagicMock()
 
     monkeypatch.setattr("bhookh.cli.serve_cmd.create_web_app", _fake_create_web_app)

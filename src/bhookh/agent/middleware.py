@@ -359,14 +359,14 @@ class TokenReductionMiddleware(AgentMiddleware):
         self,
         platform: Platform,
         intent: QueryIntent,
-        cart_snapshot: Any | None = None,
+        cart_snapshot: Any,
     ) -> None:
         """Initialize the middleware for a single platform worker invocation.
 
         Args:
             platform: Target food delivery platform.
             intent: Parsed user query intent.
-            cart_snapshot: Optional read-only snapshot object exposing ``last_cart_text``.
+            cart_snapshot: Read-only snapshot object exposing ``last_cart_text``.
         """
         super().__init__()
         self.platform = platform

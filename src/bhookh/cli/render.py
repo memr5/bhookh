@@ -34,16 +34,15 @@ _STATUS_STYLE: dict[AuthStatus, tuple[str, str]] = {
 def render_oauth_link(
     platform: Platform,
     authorization_url: str,
-    console: Console | None = None,
+    console: Console,
 ) -> None:
     """Display a clickable OSC-8 terminal authorization link with raw URL fallback.
 
     Args:
         platform: Platform being authenticated.
         authorization_url: OAuth 2.1 authorization URL to open in the user's browser.
-        console: Optional Rich ``Console`` instance (defaults to stdout).
+        console: Rich ``Console`` instance for output.
     """
-    out = console or Console()
     display = _PLATFORM_DISPLAY.get(platform, platform.value.title())
 
     link_text = Text()
@@ -54,7 +53,7 @@ def render_oauth_link(
     link_text.append("\n\nIf the link is not clickable, copy and open this URL:\n", style="dim")
     link_text.append(authorization_url, style="cyan")
 
-    out.print(
+    console.print(
         Panel(
             link_text,
             title=f"[bold]{display} OAuth 2.1 Sign-In[/bold]",
@@ -65,17 +64,16 @@ def render_oauth_link(
 
 def render_auth_reports(
     reports: list[PlatformAuthReport],
-    console: Console | None = None,
-    title: str = "bhookh Platform Authentication Status",
+    console: Console,
+    title: str,
 ) -> None:
     """Render a Rich status/verification table for one or more platforms.
 
     Args:
         reports: List of ``PlatformAuthReport`` records to display.
-        console: Optional Rich ``Console`` instance (defaults to stdout).
+        console: Rich ``Console`` instance for output.
         title: Table title shown above the output.
     """
-    out = console or Console()
     table = Table(title=title, show_lines=True)
     table.add_column("Platform", style="bold")
     table.add_column("Status")
@@ -98,23 +96,20 @@ def render_auth_reports(
 
         table.add_row(display, Text(label, style=style), addr_cell, detail)
 
-    out.print(table)
+    console.print(table)
 
 
 def render_saved_addresses(
     reports: list[PlatformAuthReport],
-    console: Console | None = None,
-    title: str = "Saved Delivery Addresses",
+    console: Console,
 ) -> None:
     """Render a Rich table of saved delivery addresses across platforms.
 
     Args:
         reports: Platform auth reports containing structured ``addresses``.
-        console: Optional Rich ``Console`` instance (defaults to stdout).
-        title: Table title shown above the output.
+        console: Rich ``Console`` instance for output.
     """
-    out = console or Console()
-    table = Table(title=title, show_lines=True)
+    table = Table(title="Saved Delivery Addresses", show_lines=True)
     table.add_column("Platform", style="bold")
     table.add_column("Badge", style="bold magenta", no_wrap=True)
     table.add_column("Label", style="cyan")
@@ -154,10 +149,10 @@ def render_saved_addresses(
             row_count += 1
 
     if row_count > 0:
-        out.print(table)
+        console.print(table)
         badge_example = sample_badge or "shantiniketan-4k"
         hint_example = sample_building or "Prestige Shantiniketan"
-        out.print(
+        console.print(
             f"[dim]Tip: target a platform with[/dim] "
             f"[bold]bhookh compare --swiggy-address {badge_example} "
             f'--zomato-address <badge> "<query>"[/bold], '
@@ -167,7 +162,7 @@ def render_saved_addresses(
         )
 
     if notices:
-        out.print(
+        console.print(
             Panel(
                 "\n".join(f"• {notice}" for notice in notices),
                 title="[bold yellow]Address Fetch Notice[/bold yellow]",
@@ -460,25 +455,23 @@ def _render_cart_links(comp: RestaurantComparison, console: Console) -> None:
 
 def render_comparison_result(
     result: ComparisonResult,
-    console: Console | None = None,
+    console: Console,
 ) -> None:
     """Render a full ``ComparisonResult`` including tables, notices, refusals, and disclaimer.
 
     Args:
         result: Synthesized ``ComparisonResult`` from the LangGraph workflow.
-        console: Optional Rich ``Console`` instance (defaults to stdout).
+        console: Rich ``Console`` instance for output.
     """
-    out = console or Console()
-
     if result.read_only_refusal:
-        out.print(
+        console.print(
             Panel(
                 result.read_only_refusal,
                 title="[bold red]Read-Only Mode (Phase 1)[/bold red]",
                 border_style="red",
             )
         )
-        out.print(f"[dim]{result.disclaimer}[/dim]")
+        console.print(f"[dim]{result.disclaimer}[/dim]")
         return
 
     if result.resolved_addresses:
@@ -493,12 +486,12 @@ def render_comparison_result(
             )
             if addr.warning:
                 warnings.append(f"{plat_name}: {addr.warning}")
-        out.print(f"[dim]Delivery Address:[/dim] {' | '.join(parts)}")
+        console.print(f"[dim]Delivery Address:[/dim] {' | '.join(parts)}")
         for warning in warnings:
-            out.print(f"[bold yellow]Address Warning:[/bold yellow] {warning}")
+            console.print(f"[bold yellow]Address Warning:[/bold yellow] {warning}")
 
     if result.clarification_needed and result.clarification_question:
-        out.print(
+        console.print(
             Panel(
                 result.clarification_question,
                 title="[bold yellow]Clarification Needed[/bold yellow]",
@@ -507,14 +500,14 @@ def render_comparison_result(
         )
 
     for comp in result.comparisons:
-        _render_single_comparison(comp, out)
+        _render_single_comparison(comp, console)
 
     if not result.comparisons and not result.clarification_needed:
-        out.print("[yellow]No matching options found within your criteria.[/yellow]")
+        console.print("[yellow]No matching options found within your criteria.[/yellow]")
 
     if result.partial_availability_notices:
         notices_body = "\n".join(f"• {notice}" for notice in result.partial_availability_notices)
-        out.print(
+        console.print(
             Panel(
                 notices_body,
                 title="[bold yellow]Partial Availability Notice[/bold yellow]",
@@ -522,4 +515,4 @@ def render_comparison_result(
             )
         )
 
-    out.print(f"\n[dim]{result.disclaimer}[/dim]")
+    console.print(f"\n[dim]{result.disclaimer}[/dim]")

@@ -103,18 +103,10 @@ def _load_default_tool_overrides() -> ToolOverridesConfig:
     return _read_overrides_file(_DEFAULT_OVERRIDES_PATH)
 
 
-def load_tool_overrides(path: Path | None = None) -> ToolOverridesConfig:
-    """Load per-platform MCP worker tool overrides from JSON.
-
-    Uses the packaged ``tool_overrides.json`` with caching when ``path`` is ``None``.
-    Passing an explicit ``path`` bypasses the cache.
-
-    Args:
-        path: Optional explicit path to an overrides JSON file.
+def load_tool_overrides() -> ToolOverridesConfig:
+    """Load packaged per-platform MCP worker tool overrides from JSON.
 
     Returns:
-        Validated ``ToolOverridesConfig`` instance.
+        Cached validated ``ToolOverridesConfig`` instance.
     """
-    if path is None:
-        return _load_default_tool_overrides()
-    return _read_overrides_file(path)
+    return _load_default_tool_overrides()

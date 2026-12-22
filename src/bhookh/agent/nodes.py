@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from bhookh.agent.middleware import TokenReductionMiddleware
 from bhookh.auth.models import Platform
 from bhookh.auth.provider import AuthRequiredError
-from bhookh.config import BhookhSettings, get_settings
+from bhookh.config import BhookhSettings
 from bhookh.mcp.addresses import fetch_saved_addresses, resolve_delivery_location
 from bhookh.mcp.client import (
     CartSnapshot,
@@ -245,13 +245,6 @@ def _convert_worker_output(
     return out
 
 
-QueryParserFn = Callable[[str], Awaitable[FoodQuery]]
-PlatformFetcherFn = Callable[
-    [Platform, FoodQuery, str | None, str | None],
-    Awaitable[PlatformWorkerOutput],
-]
-
-
 def is_explicit_order_attempt(raw_query: str) -> bool:
     """Deterministically detect explicit order-placement requests (FR-010).
 
@@ -393,39 +386,34 @@ def _sort_key_for_comparison(comp: RestaurantComparison) -> tuple[int, Decimal]:
 
 
 def build_default_model(
-    model_name: str | None = None, settings: BhookhSettings | None = None
+    model_name: str,
+    settings: BhookhSettings,
 ) -> BaseChatModel:
     """Instantiate the configured LangChain chat model via ``init_chat_model``.
 
     Args:
-        model_name: Optional explicit model override (e.g. from ``--model``).
-        settings: Optional runtime settings.
+        model_name: Explicit model identifier string (e.g. ``settings.model`` or ``--model``).
+        settings: Runtime settings providing provider API keys.
 
     Returns:
         Configured ``BaseChatModel`` instance.
     """
-    resolved = settings or get_settings()
-    chosen = model_name or resolved.model
-    api_key = resolved.provider_api_key(chosen)
+    api_key = settings.provider_api_key(model_name)
     if api_key is not None:
-        return init_chat_model(chosen, api_key=api_key)
-    return init_chat_model(chosen)
+        return init_chat_model(model_name, api_key=api_key)
+    return init_chat_model(model_name)
 
 
 def create_parse_query_node(
     *,
-    llm: BaseChatModel | None = None,
-    query_parser: QueryParserFn | None = None,
-    model_name: str | None = None,
-    settings: BhookhSettings | None = None,
+    model_name: str,
+    settings: BhookhSettings,
 ) -> Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]:
     """Create the ``parse_query_node`` LangGraph callable.
 
     Args:
-        llm: Optional pre-built LangChain chat model.
-        query_parser: Optional custom async parser function (for tests).
-        model_name: Optional model identifier string.
-        settings: Optional runtime settings.
+        model_name: Model identifier string.
+        settings: Runtime settings.
 
     Returns:
         Async LangGraph node function returning ``{"parsed_query": FoodQuery}``.
@@ -441,11 +429,7 @@ def create_parse_query_node(
                 )
             }
 
-        if query_parser is not None:
-            parsed = await query_parser(raw_query)
-            return {"parsed_query": parsed}
-
-        model = llm or build_default_model(model_name=model_name, settings=settings)
+        model = build_default_model(model_name=model_name, settings=settings)
         structured = model.with_structured_output(FoodQuery)
         result = await structured.ainvoke(
             [
@@ -462,19 +446,15 @@ def create_parse_query_node(
 def create_platform_node(
     platform: Platform,
     *,
-    llm: BaseChatModel | None = None,
-    fetcher: PlatformFetcherFn | None = None,
-    model_name: str | None = None,
-    settings: BhookhSettings | None = None,
+    model_name: str,
+    settings: BhookhSettings,
 ) -> Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]:
     """Create a fault-isolated ``swiggy_node`` or ``zomato_node`` LangGraph worker.
 
     Args:
         platform: Target platform (``Platform.SWIGGY`` or ``Platform.ZOMATO``).
-        llm: Optional pre-built LangChain chat model.
-        fetcher: Optional custom async platform fetcher (for deterministic tests).
-        model_name: Optional model identifier string.
-        settings: Optional runtime settings.
+        model_name: Model identifier string.
+        settings: Runtime settings.
 
     Returns:
         Async LangGraph node writing only to its platform's state keys.
@@ -513,23 +493,15 @@ def create_platform_node(
         address_hint = hint_override or in_query_hint
 
         try:
-            if fetcher is not None:
-                worker_out = await fetcher(
-                    platform,
-                    parsed_query,
-                    explicit_address_id,
-                    address_hint,
-                )
-            else:
-                worker_out = await _run_live_platform_worker(
-                    platform=platform,
-                    platform_name=platform_name,
-                    parsed_query=parsed_query,
-                    explicit_address_id=explicit_address_id,
-                    address_hint=address_hint,
-                    llm=llm or build_default_model(model_name=model_name, settings=settings),
-                    settings=settings,
-                )
+            worker_out = await _run_live_platform_worker(
+                platform=platform,
+                platform_name=platform_name,
+                parsed_query=parsed_query,
+                explicit_address_id=explicit_address_id,
+                address_hint=address_hint,
+                llm=build_default_model(model_name=model_name, settings=settings),
+                settings=settings,
+            )
 
             update: dict[str, Any] = {
                 quote_key: worker_out.primary_quote,
@@ -559,7 +531,7 @@ async def _run_live_platform_worker(
     explicit_address_id: str | None = None,
     address_hint: str | None = None,
     llm: BaseChatModel,
-    settings: BhookhSettings | None,
+    settings: BhookhSettings,
 ) -> PlatformWorkerOutput:
     """Connect to the platform's MCP server, load filtered tools, and execute lookup.
 
@@ -570,7 +542,7 @@ async def _run_live_platform_worker(
         explicit_address_id: Optional explicit native platform address ID or badge.
         address_hint: Optional free-text address preference.
         llm: LangChain chat model bound to filtered MCP tools.
-        settings: Optional runtime settings.
+        settings: Runtime settings.
 
     Returns:
         Structured ``PlatformWorkerOutput`` containing quotes and resolved address metadata.
@@ -618,12 +590,7 @@ async def _run_live_platform_worker(
         )
 
         cart_snapshot = CartSnapshot()
-        tools = await load_filtered_platform_tools(
-            platform,
-            session,
-            apply_worker_overrides=True,
-            cart_snapshot=cart_snapshot,
-        )
+        tools = await load_filtered_platform_tools(platform, session, cart_snapshot)
         system_prompt = (
             _SWIGGY_SYSTEM_PROMPT if platform is Platform.SWIGGY else _ZOMATO_SYSTEM_PROMPT
         )

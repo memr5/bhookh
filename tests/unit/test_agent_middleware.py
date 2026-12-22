@@ -464,6 +464,7 @@ class TestTokenReductionMiddleware:
         middleware = TokenReductionMiddleware(
             platform=Platform.SWIGGY,
             intent=QueryIntent.SPECIFIC_DISH,
+            cart_snapshot=_DummyCartSnapshot(),
         )
         captured: list[ModelRequest[Any]] = []
 
@@ -529,6 +530,7 @@ class TestTokenReductionMiddleware:
         middleware = TokenReductionMiddleware(
             platform=Platform.ZOMATO,
             intent=QueryIntent.SPECIFIC_DISH,
+            cart_snapshot=_DummyCartSnapshot(),
         )
         captured: list[ModelRequest[Any]] = []
 
@@ -563,6 +565,7 @@ class TestTokenReductionMiddleware:
         middleware = TokenReductionMiddleware(
             platform=Platform.SWIGGY,
             intent=QueryIntent.SPECIFIC_DISH,
+            cart_snapshot=_DummyCartSnapshot(),
         )
         renamed_tools: list[BaseTool | dict[str, Any]] = [
             _make_stub_tool("find_restaurants_v2"),
@@ -585,6 +588,7 @@ class TestTokenReductionMiddleware:
         middleware = TokenReductionMiddleware(
             platform=Platform.SWIGGY,
             intent=QueryIntent.CRAVING_DISCOVERY,
+            cart_snapshot=_DummyCartSnapshot(),
         )
         tools = _swiggy_tools()
         captured: list[ModelRequest[Any]] = []
@@ -613,7 +617,17 @@ class TestTokenReductionMiddleware:
         assert captured[-1].messages[2].content == "List of 5 biryani places"
 
     @pytest.mark.asyncio
-    async def test_accepts_optional_cart_snapshot_hint(self) -> None:
+    async def test_requires_cart_snapshot(self) -> None:
+        import inspect
+
+        with pytest.raises(TypeError):
+            inspect.signature(TokenReductionMiddleware).bind(
+                platform=Platform.SWIGGY,
+                intent=QueryIntent.SPECIFIC_DISH,
+            )
+
+    @pytest.mark.asyncio
+    async def test_accepts_cart_snapshot_hint(self) -> None:
         snapshot = _DummyCartSnapshot(last_cart_text="TO PAY: 363")
         middleware = TokenReductionMiddleware(
             platform=Platform.SWIGGY,
@@ -660,6 +674,7 @@ class TestTokenReductionMiddleware:
             middleware = TokenReductionMiddleware(
                 platform=platform,
                 intent=QueryIntent.SPECIFIC_DISH,
+                cart_snapshot=_DummyCartSnapshot(),
             )
             req = _make_request([HumanMessage(content="BMT from Subway")], tools).override(
                 response_format=sentinel_format
@@ -675,6 +690,7 @@ class TestTokenReductionMiddleware:
         middleware = TokenReductionMiddleware(
             platform=Platform.SWIGGY,
             intent=QueryIntent.SPECIFIC_DISH,
+            cart_snapshot=_DummyCartSnapshot(),
         )
         captured: list[ModelRequest[Any]] = []
 
@@ -712,6 +728,7 @@ class TestTokenReductionMiddleware:
         swiggy_mw = TokenReductionMiddleware(
             platform=Platform.SWIGGY,
             intent=QueryIntent.SPECIFIC_DISH,
+            cart_snapshot=_DummyCartSnapshot(),
         )
         menu_msgs = [
             HumanMessage(content="BMT"),
@@ -731,6 +748,7 @@ class TestTokenReductionMiddleware:
         craving_mw = TokenReductionMiddleware(
             platform=Platform.SWIGGY,
             intent=QueryIntent.CRAVING_DISCOVERY,
+            cart_snapshot=_DummyCartSnapshot(),
         )
         await craving_mw.awrap_model_call(
             _make_request([HumanMessage(content="craving biryani")], _swiggy_tools()).override(

@@ -74,9 +74,13 @@ def test_settings_loads_cwd_dotenv_and_populates_all_fields(
     assert settings.swiggy_mcp_url == "https://swiggy.example/mcp"
     assert settings.zomato_mcp_url == "https://zomato.example/mcp"
     assert settings.zomato_redirect_uri == "https://app.example/callback"
-    assert settings.provider_api_key() == "openai-secret-key"
+    assert settings.provider_api_key(settings.model) == "openai-secret-key"
     assert settings.provider_api_key("google_genai:gemini-2.5-flash") == "google-secret-key"
     assert settings.provider_api_key("anthropic:claude-3-5-sonnet") is None
+    import inspect
+
+    with pytest.raises(TypeError):
+        inspect.signature(settings.provider_api_key).bind()
 
 
 @pytest.mark.use_real_dotenv
@@ -249,12 +253,12 @@ def test_build_default_model_passes_provider_api_key(
     monkeypatch.setattr("bhookh.agent.nodes.init_chat_model", _fake_init_chat_model)
 
     settings = BhookhSettings(google_api_key=SecretStr("from-settings-key"))
-    result = build_default_model(settings=settings)
+    result = build_default_model(model_name=settings.model, settings=settings)
     assert result == "fake-llm"
     assert captured["model"] == DEFAULT_MODEL
     assert captured["kwargs"] == {"api_key": "from-settings-key"}
 
     captured.clear()
     settings_no_key = BhookhSettings()
-    build_default_model(settings=settings_no_key)
+    build_default_model(model_name=settings_no_key.model, settings=settings_no_key)
     assert captured["kwargs"] == {}

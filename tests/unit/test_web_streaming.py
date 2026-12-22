@@ -6,7 +6,10 @@ from collections.abc import AsyncIterator
 from decimal import Decimal
 from typing import Any
 
+import pytest
+
 from bhookh.auth.models import DeliveryLocation, Platform
+from bhookh.config import BhookhSettings
 from bhookh.models.comparison import (
     ComparisonResult,
     FoodQuery,
@@ -94,7 +97,10 @@ def _sample_quote(platform: Platform, total: str) -> PlatformQuote:
     )
 
 
-async def test_stream_comparison_emits_happy_path_stages_and_result() -> None:
+async def test_stream_comparison_emits_happy_path_stages_and_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = BhookhSettings()
     parsed = FoodQuery(
         raw_query="Chicken Biryani",
         intent=QueryIntent.SPECIFIC_DISH,
@@ -151,7 +157,18 @@ async def test_stream_comparison_emits_happy_path_stages_and_result() -> None:
         addresses=PlatformAddressSelection(swiggy="987654321", zomato=None),
         address_hint="Prestige Shantiniketan",
     )
-    events = [event async for event in stream_comparison(request, graph_builder=lambda: graph)]
+    monkeypatch.setattr(
+        "bhookh.web.streaming.build_comparator_graph",
+        lambda *, model_name, settings: graph,
+    )
+    events = [
+        event
+        async for event in stream_comparison(
+            request,
+            model_name=settings.model,
+            settings=settings,
+        )
+    ]
 
     assert graph.received_state == {
         "raw_query": "Chicken Biryani",
@@ -179,7 +196,10 @@ async def test_stream_comparison_emits_happy_path_stages_and_result() -> None:
     assert events[-1].retryable is False
 
 
-async def test_stream_comparison_serializes_ambiguous_addresses_in_result() -> None:
+async def test_stream_comparison_serializes_ambiguous_addresses_in_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = BhookhSettings()
     parsed = FoodQuery(
         raw_query="Chicken Biryani",
         intent=QueryIntent.SPECIFIC_DISH,
@@ -212,7 +232,18 @@ async def test_stream_comparison_serializes_ambiguous_addresses_in_result() -> N
         ]
     )
     request = CompareRequest(query="Chicken Biryani", address_hint="Friends and Family")
-    events = [event async for event in stream_comparison(request, graph_builder=lambda: graph)]
+    monkeypatch.setattr(
+        "bhookh.web.streaming.build_comparator_graph",
+        lambda *, model_name, settings: graph,
+    )
+    events = [
+        event
+        async for event in stream_comparison(
+            request,
+            model_name=settings.model,
+            settings=settings,
+        )
+    ]
 
     assert graph.received_state == {
         "raw_query": "Chicken Biryani",
@@ -226,7 +257,10 @@ async def test_stream_comparison_serializes_ambiguous_addresses_in_result() -> N
     assert events[-1].result.ambiguous_addresses[Platform.SWIGGY][0].badge == cand_a.badge
 
 
-async def test_stream_comparison_order_attempt_skips_platform_checks() -> None:
+async def test_stream_comparison_order_attempt_skips_platform_checks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = BhookhSettings()
     parsed = FoodQuery(
         raw_query="Place order for Masala Dosa",
         intent=QueryIntent.ORDER_ATTEMPT,
@@ -242,7 +276,18 @@ async def test_stream_comparison_order_attempt_skips_platform_checks() -> None:
         ]
     )
     request = CompareRequest(query="Place order for Masala Dosa")
-    events = [event async for event in stream_comparison(request, graph_builder=lambda: graph)]
+    monkeypatch.setattr(
+        "bhookh.web.streaming.build_comparator_graph",
+        lambda *, model_name, settings: graph,
+    )
+    events = [
+        event
+        async for event in stream_comparison(
+            request,
+            model_name=settings.model,
+            settings=settings,
+        )
+    ]
 
     assert [e.stage for e in events] == [
         ProgressStage.PARSING,
@@ -253,13 +298,27 @@ async def test_stream_comparison_order_attempt_skips_platform_checks() -> None:
     assert events[-1].result.read_only_refusal == "Phase 1 is strictly read-only."
 
 
-async def test_stream_comparison_sanitizes_runtime_errors() -> None:
+async def test_stream_comparison_sanitizes_runtime_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = BhookhSettings()
     graph = _FakeGraph(
         [{"parse_query": {"parsed_query": None}}],
         error=RuntimeError("Upstream failed with Bearer secret-token-12345"),
     )
     request = CompareRequest(query="Biryani")
-    events = [event async for event in stream_comparison(request, graph_builder=lambda: graph)]
+    monkeypatch.setattr(
+        "bhookh.web.streaming.build_comparator_graph",
+        lambda *, model_name, settings: graph,
+    )
+    events = [
+        event
+        async for event in stream_comparison(
+            request,
+            model_name=settings.model,
+            settings=settings,
+        )
+    ]
 
     assert events[0].stage is ProgressStage.PARSING
     assert events[-1].event == "error"

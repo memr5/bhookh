@@ -83,17 +83,16 @@ class BhookhSettings(BaseSettings):
         """Path to the 0600 JSON token store file."""
         return self.config_dir / "tokens.json"
 
-    def provider_api_key(self, model_name: str | None = None) -> str | None:
+    def provider_api_key(self, model_name: str) -> str | None:
         """Return the configured API key for a model's provider prefix, if set.
 
         Args:
-            model_name: Optional ``provider:model`` override; defaults to ``self.model``.
+            model_name: ``provider:model`` identifier whose provider key should be resolved.
 
         Returns:
             Plaintext API key string if configured for the provider, otherwise ``None``.
         """
-        chosen = model_name or self.model
-        provider = chosen.split(":", 1)[0] if ":" in chosen else ""
+        provider = model_name.split(":", 1)[0] if ":" in model_name else ""
         field_name = _PROVIDER_KEY_FIELDS.get(provider)
         if field_name is None:
             return None

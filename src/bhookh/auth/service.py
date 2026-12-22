@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlparse
 
@@ -28,9 +27,13 @@ from bhookh.auth.models import (
     StoredPlatformAuth,
     get_platform_endpoint_config,
 )
-from bhookh.auth.provider import AuthUrlCallback, build_oauth_provider
+from bhookh.auth.provider import (
+    AuthUrlCallback,
+    build_interactive_oauth_provider,
+    build_non_interactive_oauth_provider,
+)
 from bhookh.auth.storage import FileTokenStorage
-from bhookh.config import BhookhSettings, get_settings
+from bhookh.config import BhookhSettings
 from bhookh.mcp.addresses import fetch_saved_addresses
 from bhookh.mcp.errors import (
     format_leaf_errors,
@@ -124,19 +127,13 @@ async def _verify_session_addresses(
 class AuthService:
     """High-level authentication operations for Swiggy Food and Zomato MCP servers."""
 
-    def __init__(
-        self,
-        settings: BhookhSettings | None = None,
-        manual_prompt_fn: Callable[[str], str] = input,
-    ) -> None:
+    def __init__(self, settings: BhookhSettings) -> None:
         """Initialize the authentication service.
 
         Args:
-            settings: Optional pre-loaded runtime settings.
-            manual_prompt_fn: Input prompt function used for ``--manual`` callback paste.
+            settings: Pre-loaded runtime settings.
         """
-        self._settings = settings or get_settings()
-        self._manual_prompt_fn = manual_prompt_fn
+        self._settings = settings
 
     def _endpoint_config(self, platform: Platform) -> PlatformEndpointConfig:
         """Resolve endpoint configuration for a platform.
@@ -152,13 +149,14 @@ class AuthService:
     def _storage(
         self,
         platform: Platform,
-        redirect_uri_used: str | None = None,
+        *,
+        redirect_uri_used: str | None,
     ) -> FileTokenStorage:
         """Construct a ``FileTokenStorage`` scoped to a platform.
 
         Args:
             platform: Target platform.
-            redirect_uri_used: Optional redirect URI to record on writes.
+            redirect_uri_used: Redirect URI to record on writes, or ``None``.
 
         Returns:
             Configured ``FileTokenStorage`` instance.
@@ -175,23 +173,23 @@ class AuthService:
         self,
         platform: Platform,
         *,
-        open_browser: bool = True,
-        redirect_uri: str | None = None,
-        manual: bool = False,
-        port: int | None = None,
-        skip_verify: bool = False,
-        on_auth_url: AuthUrlCallback | None = None,
+        open_browser: bool,
+        redirect_uri: str | None,
+        manual: bool,
+        port: int | None,
+        skip_verify: bool,
+        on_auth_url: AuthUrlCallback,
     ) -> PlatformAuthReport:
         """Run the interactive OAuth 2.1 + PKCE login workflow for a platform.
 
         Args:
             platform: Platform to authenticate.
             open_browser: Whether to auto-launch the system browser.
-            redirect_uri: Optional custom OAuth redirect URI override.
+            redirect_uri: Custom OAuth redirect URI override, or ``None``.
             manual: If ``True``, prompt for pasted redirect URL instead of loopback server.
-            port: Optional fixed loopback port when using the local callback server.
+            port: Fixed loopback port when using the local callback server, or ``None``.
             skip_verify: If ``True``, skip the post-login read-only address verification call.
-            on_auth_url: Optional callback invoked with the authorization URL.
+            on_auth_url: Callback invoked with the authorization URL.
 
         Returns:
             ``PlatformAuthReport`` summarizing authentication and verification status.
@@ -217,18 +215,17 @@ class AuthService:
             if server is not None:
                 res = await server.wait_for_callback()
                 return res.code, res.state
-            res = await prompt_manual_callback(self._manual_prompt_fn)
+            res = await prompt_manual_callback()
             return res.code, res.state
 
-        provider = build_oauth_provider(
+        provider = build_interactive_oauth_provider(
             platform=platform,
             endpoint_config=config,
             storage=storage,
             redirect_uri=chosen_redirect_uri,
-            open_browser=open_browser,
             callback_handler=_callback_handler,
             on_auth_url=on_auth_url,
-            interactive=True,
+            open_browser=open_browser,
         )
 
         try:
@@ -308,22 +305,21 @@ class AuthService:
 
     async def status(
         self,
-        platforms: list[Platform] | None = None,
+        platforms: list[Platform],
         *,
-        offline: bool = False,
+        offline: bool,
     ) -> list[PlatformAuthReport]:
         """Check authentication status for one or more platforms.
 
         Args:
-            platforms: Platforms to inspect (defaults to Swiggy and Zomato).
+            platforms: Platforms to inspect.
             offline: If ``True``, inspect ``tokens.json`` locally without network calls.
 
         Returns:
             List of ``PlatformAuthReport`` instances in requested order.
         """
-        targets = platforms or [Platform.SWIGGY, Platform.ZOMATO]
         reports: list[PlatformAuthReport] = []
-        for platform in targets:
+        for platform in platforms:
             reports.append(await self._status_one(platform, offline=offline))
         return reports
 
@@ -338,7 +334,7 @@ class AuthService:
             ``PlatformAuthReport`` for the platform.
         """
         config = self._endpoint_config(platform)
-        storage = self._storage(platform)
+        storage = self._storage(platform, redirect_uri_used=None)
         record = await storage.get_record()
 
         if record is None or record.tokens is None:
@@ -377,13 +373,11 @@ class AuthService:
             )
 
         redirect_uri = record.redirect_uri_used or _DEFAULT_NON_INTERACTIVE_REDIRECT
-        provider = build_oauth_provider(
+        provider = build_non_interactive_oauth_provider(
             platform=platform,
             endpoint_config=config,
             storage=storage,
             redirect_uri=redirect_uri,
-            open_browser=False,
-            interactive=False,
         )
 
         try:
@@ -456,7 +450,7 @@ class AuthService:
             ``PlatformAuthReport`` reflecting whether the refresh succeeded.
         """
         config = self._endpoint_config(platform)
-        storage = self._storage(platform)
+        storage = self._storage(platform, redirect_uri_used=None)
         record = await storage.get_record()
 
         if record is None or record.tokens is None or not record.tokens.refresh_token:
@@ -552,7 +546,7 @@ class AuthService:
             ``PlatformAuthReport`` with ``NOT_CONFIGURED`` status.
         """
         config = self._endpoint_config(platform)
-        storage = self._storage(platform)
+        storage = self._storage(platform, redirect_uri_used=None)
         record = await storage.get_record()
 
         if (

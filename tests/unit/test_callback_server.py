@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 
 import httpx
 import pytest
@@ -56,9 +57,24 @@ async def test_loopback_callback_server_captures_code_and_state() -> None:
 
 
 @pytest.mark.asyncio
-async def test_prompt_manual_callback_parses_pasted_url() -> None:
-    result = await prompt_manual_callback(
-        prompt_fn=lambda _: "https://vscode.dev/redirect?code=manual_code&state=manual_state"
+async def test_prompt_manual_callback_parses_pasted_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "builtins.input",
+        lambda _: "https://vscode.dev/redirect?code=manual_code&state=manual_state",
     )
+    result = await prompt_manual_callback()
     assert result.code == "manual_code"
     assert result.state == "manual_state"
+
+
+def test_loopback_callback_server_signature_contract() -> None:
+    init_params = inspect.signature(LoopbackCallbackServer.__init__).parameters
+    assert "path" not in init_params
+    assert "port" in init_params
+    assert init_params["port"].default is None
+
+    wait_params = inspect.signature(LoopbackCallbackServer.wait_for_callback).parameters
+    assert "timeout" in wait_params
+    assert wait_params["timeout"].default == 300.0

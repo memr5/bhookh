@@ -11,7 +11,7 @@ from typing import Literal
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import BaseModel, Field, HttpUrl, model_validator
 
-from bhookh.config import DEFAULT_MCP_SCOPES, BhookhSettings, get_settings
+from bhookh.config import DEFAULT_MCP_SCOPES, BhookhSettings
 
 _CROCKFORD_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"
 _MAX_BADGE_SLUG_LEN = 14
@@ -283,23 +283,22 @@ class PlatformAuthReport(BaseModel):
 
 def get_platform_endpoint_config(
     platform: Platform,
-    settings: BhookhSettings | None = None,
+    settings: BhookhSettings,
 ) -> PlatformEndpointConfig:
     """Build the endpoint configuration for a given platform.
 
     Args:
         platform: Target platform.
-        settings: Optional pre-loaded runtime settings.
+        settings: Pre-loaded runtime settings.
 
     Returns:
         Configured ``PlatformEndpointConfig`` for the requested platform.
     """
-    resolved = settings or get_settings()
     if platform is Platform.SWIGGY:
         return PlatformEndpointConfig(
             platform=Platform.SWIGGY,
             display_name="Swiggy Food",
-            mcp_url=HttpUrl(resolved.swiggy_mcp_url),
+            mcp_url=HttpUrl(settings.swiggy_mcp_url),
             default_scopes=list(DEFAULT_MCP_SCOPES),
             redirect_uri_override=None,
             allow_loopback_callback=True,
@@ -307,8 +306,8 @@ def get_platform_endpoint_config(
     return PlatformEndpointConfig(
         platform=Platform.ZOMATO,
         display_name="Zomato",
-        mcp_url=HttpUrl(resolved.zomato_mcp_url),
+        mcp_url=HttpUrl(settings.zomato_mcp_url),
         default_scopes=list(DEFAULT_MCP_SCOPES),
-        redirect_uri_override=resolved.zomato_redirect_uri,
+        redirect_uri_override=settings.zomato_redirect_uri,
         allow_loopback_callback=True,
     )

@@ -256,20 +256,18 @@ class MatchedItemLine(BaseModel):
         return _quantize_inr(value)
 
 
-def validate_platform_cart_url(platform: Platform, url: str | None) -> str | None:
+def validate_platform_cart_url(url: str | None) -> str | None:
     """Validate and normalize a platform cart or checkout URL.
 
     Trims surrounding whitespace and accepts any URL starting with ``https://``.
     Returns ``None`` for missing, empty, or non-``https://`` values.
 
     Args:
-        platform: Target food delivery platform (retained for call-site compatibility).
         url: Raw cart or checkout URL candidate.
 
     Returns:
         Trimmed URL string if it starts with ``https://``, otherwise ``None``.
     """
-    del platform
     if url is None:
         return None
     cleaned = url.strip()
@@ -316,7 +314,7 @@ class PlatformQuote(BaseModel):
                 self.status_reason = f"{self.platform.value.title()} status: {self.status.value}."
             self.cart_url = None
         else:
-            self.cart_url = validate_platform_cart_url(self.platform, self.cart_url)
+            self.cart_url = validate_platform_cart_url(self.cart_url)
         return self
 
 

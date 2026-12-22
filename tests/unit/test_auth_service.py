@@ -122,14 +122,23 @@ async def test_auth_login_unwraps_taskgroup_429_callback_and_redirect_errors(
     tmp_path: Path,
 ) -> None:
     settings = BhookhSettings(config_dir=tmp_path)
-    service = AuthService(settings=settings, manual_prompt_fn=lambda _: "")
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    service = AuthService(settings=settings)
+    login_kwargs: dict[str, Any] = {
+        "open_browser": False,
+        "redirect_uri": None,
+        "manual": True,
+        "port": None,
+        "skip_verify": False,
+        "on_auth_url": lambda _url: None,
+    }
 
     # 1) Wrapped HTTP 429
     monkeypatch.setattr(
         "bhookh.auth.service.streamable_http_client",
         _failing_streamable_client(ExceptionGroup("TaskGroup", [_http_status_error(429)])),
     )
-    res_429 = await service.login(Platform.SWIGGY, open_browser=False, manual=True)
+    res_429 = await service.login(Platform.SWIGGY, **login_kwargs)
     assert res_429.status is AuthStatus.UNREACHABLE
     assert res_429.detail is not None
     assert "429" in res_429.detail
@@ -142,7 +151,7 @@ async def test_auth_login_unwraps_taskgroup_429_callback_and_redirect_errors(
             ExceptionGroup("TaskGroup", [OAuthCallbackError("Timed out waiting for callback")])
         ),
     )
-    res_cb = await service.login(Platform.SWIGGY, open_browser=False, manual=True)
+    res_cb = await service.login(Platform.SWIGGY, **login_kwargs)
     assert res_cb.status is AuthStatus.EXPIRED
     assert res_cb.detail == "Timed out waiting for callback"
 
@@ -153,7 +162,7 @@ async def test_auth_login_unwraps_taskgroup_429_callback_and_redirect_errors(
             ExceptionGroup("TaskGroup", [RuntimeError("invalid_redirect_uri: not whitelisted")])
         ),
     )
-    res_redir = await service.login(Platform.SWIGGY, open_browser=False, manual=True)
+    res_redir = await service.login(Platform.SWIGGY, **login_kwargs)
     assert res_redir.status is AuthStatus.REDIRECT_REJECTED
     assert res_redir.detail is not None
     assert "--redirect-uri" in res_redir.detail

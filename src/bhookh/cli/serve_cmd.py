@@ -7,6 +7,7 @@ from typing import Annotated
 import typer
 import uvicorn
 
+from bhookh.config import get_settings
 from bhookh.web.app import create_web_app
 
 
@@ -42,5 +43,7 @@ def serve_command(
         port: TCP port to listen on (default ``8000``).
         model: Optional LLM model override forwarded to the comparison workflow.
     """
-    web_app = create_web_app(model_name=model)
+    settings = get_settings()
+    model_name = model or settings.model
+    web_app = create_web_app(settings=settings, model_name=model_name)
     uvicorn.run(web_app, host=host, port=port)
