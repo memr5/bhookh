@@ -12,7 +12,7 @@
       "update_food_cart": "Replace/update cart items for one restaurant (switching restaurantId clears prior items). Use variants OR variantsV2 matching search_menu, never both; include all [REQUIRED] addon groups as {group_id, choice_id}.",
       "fetch_food_coupons": "List eligible coupons for restaurantId and addressId.",
       "apply_food_coupon": "Apply alphanumeric couponCode (e.g. FLAT150, never a UUID) and return updated pricing, discount, and total.",
-      "get_food_cart": "Get current cart breakdown and valid_addons. Treat offers.coupon_applied with coupon_discount=0 as auto-suggested, not applied."
+      "get_food_cart": "Get current cart breakdown and valid_addons. Treat offers.coupon_applied with coupon_discount=0 as auto-suggested, not applied. Separate pure GST from combined/other charges, waivers, and rounding."
     }
   },
   "zomato": {
@@ -24,7 +24,7 @@
       "get_restaurants_for_keyword": "Search Zomato restaurants and matching dishes using address_id and keyword.",
       "get_menu_items_listing": "List menu dish names mapped to categories for res_id and address_id.",
       "get_restaurant_menu_by_categories": "Fetch detailed menu items for selected categories, res_id, and address_id.",
-      "create_cart": "Create cart for one restaurant with res_id, address_id, items (one variant each), and payment_type. Always trust returned total_amount."
+      "create_cart": "Create cart for one restaurant with res_id, address_id, items (one variant each), and payment_type. Always trust returned total_amount; capture delivery/promo waivers, combined charges, and rounding separately."
     }
   }
 }

@@ -136,10 +136,23 @@ def test_app_js_supports_live_race_receipt_sorting_and_accounts() -> None:
         "Delivery",
         "Surge / Rain",
         "GST & platform fee",
+        "Other charges",
         "Coupon",
+        "Discount / Waiver",
+        "Rounding",
+        "Unexplained adjustment",
         "To pay",
     ):
         assert row_label in js
+
+    for field in (
+        "other_charges_inr",
+        "other_discount_inr",
+        "other_discount_label",
+        "rounding_adjustment_inr",
+        "reconciliation_diff_inr",
+    ):
+        assert field in js
 
     # US4 Delivery & Accounts align action
     assert "Align both" in js

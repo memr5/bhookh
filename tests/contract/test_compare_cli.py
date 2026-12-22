@@ -316,3 +316,157 @@ def test_compare_cli_json_exposes_cart_url_or_null(monkeypatch: pytest.MonkeyPat
     assert comp["swiggy"]["cart_url"] == "https://www.swiggy.com/checkout"
     assert "cart_url" in comp["zomato"]
     assert comp["zomato"]["cart_url"] is None
+
+
+def test_compare_cli_renders_reconciliation_rows_and_json_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from io import StringIO
+
+    from rich.console import Console
+
+    from bhookh.cli.render import render_comparison_result
+
+    sw = PlatformQuote(
+        platform=Platform.SWIGGY,
+        status=PlatformQuoteStatus.AVAILABLE,
+        restaurant_name="Burger King",
+        branch_locality="Primrose Apartment",
+        items=[
+            MatchedItemLine(
+                requested_name="Crispy Veg Burger",
+                platform_item_name="Crispy Veg Burger!",
+                quantity=1,
+                unit_price_inr=Decimal("75.00"),
+            )
+        ],
+        cost=LandedCostBreakdown(
+            item_subtotal_inr=Decimal("75.00"),
+            other_charges_inr=Decimal("26.98"),
+            rounding_adjustment_inr=Decimal("0.02"),
+            final_payable_inr=Decimal("102.00"),
+        ),
+    )
+    zm = PlatformQuote(
+        platform=Platform.ZOMATO,
+        status=PlatformQuoteStatus.AVAILABLE,
+        restaurant_name="Burger King",
+        branch_locality="Primrose Apartment",
+        items=[
+            MatchedItemLine(
+                requested_name="Crispy Veg Burger",
+                platform_item_name="Crispy Veg Burger.",
+                quantity=1,
+                unit_price_inr=Decimal("75.00"),
+            )
+        ],
+        cost=LandedCostBreakdown(
+            item_subtotal_inr=Decimal("75.00"),
+            delivery_fee_inr=Decimal("66.00"),
+            platform_fee_inr=Decimal("14.99"),
+            taxes_gst_inr=Decimal("5.26"),
+            other_discount_inr=Decimal("63.74"),
+            other_discount_label="Free delivery waiver",
+            final_payable_inr=Decimal("97.51"),
+        ),
+    )
+    result = ComparisonResult(
+        query=FoodQuery(
+            raw_query="burger from burger king",
+            intent=QueryIntent.SPECIFIC_DISH,
+            restaurant_name="Burger King",
+        ),
+        comparisons=[
+            RestaurantComparison(
+                canonical_restaurant_name="Burger King",
+                branch_locality="Primrose Apartment",
+                swiggy=sw,
+                zomato=zm,
+                cheaper_platform=Platform.ZOMATO,
+                savings_inr=Decimal("4.49"),
+            )
+        ],
+    )
+
+    buf = StringIO()
+    console = Console(file=buf, force_terminal=False, width=160)
+    render_comparison_result(result, console=console)
+    rendered = buf.getvalue()
+
+    assert "Other Charges" in rendered
+    assert "₹26.98" in rendered
+    assert "Discount / Waiver" in rendered
+    assert "-₹63.74" in rendered
+    assert "Free delivery waiver" in rendered
+    assert "Rounding" in rendered
+    assert "+₹0.02" in rendered
+    assert "Unexplained Adj." not in rendered
+
+    # When an unexplained discrepancy exists, surface both the row and notice
+    zm_gap = zm.model_copy(
+        update={
+            "cost": LandedCostBreakdown(
+                item_subtotal_inr=Decimal("75.00"),
+                delivery_fee_inr=Decimal("66.00"),
+                platform_fee_inr=Decimal("14.99"),
+                taxes_gst_inr=Decimal("5.26"),
+                final_payable_inr=Decimal("97.51"),
+            )
+        }
+    )
+    gap_result = ComparisonResult(
+        query=result.query,
+        comparisons=[
+            RestaurantComparison(
+                canonical_restaurant_name="Burger King",
+                swiggy=sw,
+                zomato=zm_gap,
+                cheaper_platform=Platform.ZOMATO,
+                savings_inr=Decimal("4.49"),
+            )
+        ],
+    )
+    gap_buf = StringIO()
+    render_comparison_result(
+        gap_result, console=Console(file=gap_buf, force_terminal=False, width=160)
+    )
+    gap_rendered = gap_buf.getvalue()
+    assert "Unexplained Adj." in gap_rendered
+    assert "-₹63.74" in gap_rendered
+    assert "authoritative" in gap_rendered.lower()
+
+    # JSON output exposes reconciliation fields
+    async def _fake_exec(
+        query: str, *, address: str | None = None, model: str | None = None
+    ) -> ComparisonResult:
+        return result
+
+    monkeypatch.setattr("bhookh.cli.compare_cmd._execute_comparison", _fake_exec)
+    json_res = runner.invoke(app, ["compare", "burger from burger king", "--json"])
+    assert json_res.exit_code == 0
+    payload = json.loads(json_res.stdout)
+    zm_cost = payload["comparisons"][0]["zomato"]["cost"]
+    assert zm_cost["other_discount_inr"] == "63.74"
+    assert zm_cost["other_discount_label"] == "Free delivery waiver"
+    assert zm_cost["reconciliation_diff_inr"] == "0.00"
+    assert zm_cost["is_reconciled"] is True
+    sw_cost = payload["comparisons"][0]["swiggy"]["cost"]
+    assert sw_cost["other_charges_inr"] == "26.98"
+    assert sw_cost["rounding_adjustment_inr"] == "0.02"
+
+
+def test_compare_cli_omits_zero_adjustment_rows_for_clean_bill() -> None:
+    from io import StringIO
+
+    from rich.console import Console
+
+    from bhookh.cli.render import render_comparison_result
+
+    result = _sample_result()
+    buf = StringIO()
+    render_comparison_result(result, console=Console(file=buf, force_terminal=False, width=160))
+    rendered = buf.getvalue()
+    assert "Other Charges" not in rendered
+    assert "Discount / Waiver" not in rendered
+    assert "Rounding" not in rendered
+    assert "Unexplained Adj." not in rendered

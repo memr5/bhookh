@@ -673,6 +673,7 @@ function buildKeyEdgeText(comp, winnerPlatform) {
   const components = [
     { label: "Delivery", diff: (parsePaise(loseCost.delivery_fee_inr) ?? 0n) - (parsePaise(winCost.delivery_fee_inr) ?? 0n) },
     { label: "Coupon", diff: (parsePaise(winCost.coupon?.discount_inr) ?? 0n) - (parsePaise(loseCost.coupon?.discount_inr) ?? 0n) },
+    { label: "Discount / Waiver", diff: (parsePaise(winCost.other_discount_inr) ?? 0n) - (parsePaise(loseCost.other_discount_inr) ?? 0n) },
     { label: "Packaging", diff: (parsePaise(loseCost.packaging_fee_inr) ?? 0n) - (parsePaise(winCost.packaging_fee_inr) ?? 0n) },
     { label: "Surge fee", diff: (parsePaise(loseCost.surge_fee_inr) ?? 0n) - (parsePaise(winCost.surge_fee_inr) ?? 0n) },
     {
@@ -681,7 +682,14 @@ function buildKeyEdgeText(comp, winnerPlatform) {
         ((parsePaise(loseCost.taxes_gst_inr) ?? 0n) + (parsePaise(loseCost.platform_fee_inr) ?? 0n)) -
         ((parsePaise(winCost.taxes_gst_inr) ?? 0n) + (parsePaise(winCost.platform_fee_inr) ?? 0n)),
     },
+    { label: "Other charges", diff: (parsePaise(loseCost.other_charges_inr) ?? 0n) - (parsePaise(winCost.other_charges_inr) ?? 0n) },
     { label: "Item price", diff: (parsePaise(loseCost.item_subtotal_inr) ?? 0n) - (parsePaise(winCost.item_subtotal_inr) ?? 0n) },
+    {
+      label: "Rounding / adj.",
+      diff:
+        ((parsePaise(loseCost.rounding_adjustment_inr) ?? 0n) + (parsePaise(loseCost.reconciliation_diff_inr) ?? 0n)) -
+        ((parsePaise(winCost.rounding_adjustment_inr) ?? 0n) + (parsePaise(winCost.reconciliation_diff_inr) ?? 0n)),
+    },
   ];
 
   const sortedFav = components.filter((c) => c.diff > 0n).sort((a, b) => (b.diff > a.diff ? 1 : -1));
@@ -1092,8 +1100,11 @@ function openReceipt(comp, triggerEl) {
       (parsePaise(cost.delivery_fee_inr) ?? 0n) +
       (parsePaise(cost.surge_fee_inr) ?? 0n) +
       (parsePaise(cost.taxes_gst_inr) ?? 0n) +
-      (parsePaise(cost.platform_fee_inr) ?? 0n) -
-      (parsePaise(cost.coupon?.discount_inr) ?? 0n);
+      (parsePaise(cost.platform_fee_inr) ?? 0n) +
+      (parsePaise(cost.other_charges_inr) ?? 0n) -
+      (parsePaise(cost.coupon?.discount_inr) ?? 0n) -
+      (parsePaise(cost.other_discount_inr) ?? 0n) +
+      (parsePaise(cost.rounding_adjustment_inr) ?? 0n);
     const final = parsePaise(cost.final_payable_inr) ?? 0n;
     return final - subtotal;
   };
@@ -1111,6 +1122,13 @@ function openReceipt(comp, triggerEl) {
   }
 
   rows.push({ label: "GST & platform fee", sw: sumTaxPlatform(sw), zm: sumTaxPlatform(zm) });
+
+  const swOtherCharges = val(sw, "other_charges_inr");
+  const zmOtherCharges = val(zm, "other_charges_inr");
+  if ((swOtherCharges ?? 0n) > 0n || (zmOtherCharges ?? 0n) > 0n) {
+    rows.push({ label: "Other charges", sw: swOtherCharges, zm: zmOtherCharges });
+  }
+
   rows.push({
     label: "Coupon",
     sw: couponVal(sw),
@@ -1120,10 +1138,29 @@ function openReceipt(comp, triggerEl) {
     zmSub: zm?.coupon ? `${zm.coupon.code}` : null,
   });
 
-  const swAdj = calcDiff(sw);
-  const zmAdj = calcDiff(zm);
-  if (swAdj !== 0n || zmAdj !== 0n) {
-    rows.push({ label: "Rounding / other adjustment", sw: sw ? swAdj : null, zm: zm ? zmAdj : null });
+  const swOtherDisc = val(sw, "other_discount_inr");
+  const zmOtherDisc = val(zm, "other_discount_inr");
+  if ((swOtherDisc ?? 0n) > 0n || (zmOtherDisc ?? 0n) > 0n) {
+    rows.push({
+      label: "Discount / Waiver",
+      sw: swOtherDisc,
+      zm: zmOtherDisc,
+      negative: true,
+      swSub: sw?.other_discount_label || null,
+      zmSub: zm?.other_discount_label || null,
+    });
+  }
+
+  const swRound = val(sw, "rounding_adjustment_inr");
+  const zmRound = val(zm, "rounding_adjustment_inr");
+  if ((swRound ?? 0n) !== 0n || (zmRound ?? 0n) !== 0n) {
+    rows.push({ label: "Rounding", sw: swRound, zm: zmRound });
+  }
+
+  const swDiff = sw?.reconciliation_diff_inr != null ? parsePaise(sw.reconciliation_diff_inr) : sw ? calcDiff(sw) : null;
+  const zmDiff = zm?.reconciliation_diff_inr != null ? parsePaise(zm.reconciliation_diff_inr) : zm ? calcDiff(zm) : null;
+  if ((swDiff ?? 0n) !== 0n || (zmDiff ?? 0n) !== 0n) {
+    rows.push({ label: "Unexplained adjustment", sw: sw ? swDiff : null, zm: zm ? zmDiff : null });
   }
 
   const tbody = el("tbody");

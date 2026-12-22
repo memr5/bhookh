@@ -7,7 +7,7 @@ from enum import StrEnum
 from typing import Literal
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, computed_field, field_validator, model_validator
 
 from bhookh.auth.models import DeliveryLocation as DeliveryLocation
 from bhookh.auth.models import Platform
@@ -132,12 +132,16 @@ class LandedCostBreakdown(BaseModel):
     Attributes:
         item_subtotal_inr: Sum of menu item prices before fees and discounts.
         packaging_fee_inr: Restaurant packaging charges.
-        delivery_fee_inr: Delivery fee (including distance/rain charges if bundled).
+        delivery_fee_inr: Delivery fee (net payable, or gross when offset by ``other_discount_inr``).
         surge_fee_inr: Separate surge/rain fee when reported independently.
         platform_fee_inr: Platform convenience fee.
-        taxes_gst_inr: Applicable GST and restaurant taxes.
+        taxes_gst_inr: Pure GST and restaurant taxes when itemized.
+        other_charges_inr: Combined/bundled non-tax or unclassified charges.
         coupon: Best eligible coupon applied to the cart, if any.
-        final_payable_inr: Final live payable total after fees, taxes, and eligible coupon.
+        other_discount_inr: Automatic non-coupon discount or fee waiver (e.g. free delivery).
+        other_discount_label: Optional label describing ``other_discount_inr``.
+        rounding_adjustment_inr: Signed bill rounding adjustment (positive or negative).
+        final_payable_inr: Authoritative live payable total reported by the platform.
         nearby_threshold_offer: Optional note about an ineligible higher-MOV coupon.
     """
 
@@ -147,7 +151,11 @@ class LandedCostBreakdown(BaseModel):
     surge_fee_inr: Decimal = Field(default=Decimal("0.00"), ge=0)
     platform_fee_inr: Decimal = Field(default=Decimal("0.00"), ge=0)
     taxes_gst_inr: Decimal = Field(default=Decimal("0.00"), ge=0)
+    other_charges_inr: Decimal = Field(default=Decimal("0.00"), ge=0)
     coupon: CouponApplied | None = None
+    other_discount_inr: Decimal = Field(default=Decimal("0.00"), ge=0)
+    other_discount_label: str | None = None
+    rounding_adjustment_inr: Decimal = Field(default=Decimal("0.00"))
     final_payable_inr: Decimal = Field(ge=0)
     nearby_threshold_offer: str | None = None
 
@@ -158,11 +166,55 @@ class LandedCostBreakdown(BaseModel):
         "surge_fee_inr",
         "platform_fee_inr",
         "taxes_gst_inr",
+        "other_charges_inr",
+        "other_discount_inr",
+        "rounding_adjustment_inr",
         "final_payable_inr",
     )
     @classmethod
     def _quantize_money(cls, value: Decimal) -> Decimal:
         return _quantize_inr(value)
+
+    @field_validator("other_discount_label")
+    @classmethod
+    def _normalize_discount_label(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @computed_field
+    @property
+    def reconciliation_diff_inr(self) -> Decimal:
+        """Compute exact difference between ``final_payable_inr`` and itemized components.
+
+        Returns:
+            Signed INR difference (``0.00`` when all line items reconcile exactly).
+        """
+        coupon_discount = self.coupon.discount_inr if self.coupon is not None else Decimal("0.00")
+        itemized_total = (
+            self.item_subtotal_inr
+            + self.packaging_fee_inr
+            + self.delivery_fee_inr
+            + self.surge_fee_inr
+            + self.platform_fee_inr
+            + self.taxes_gst_inr
+            + self.other_charges_inr
+            - coupon_discount
+            - self.other_discount_inr
+            + self.rounding_adjustment_inr
+        )
+        return _quantize_inr(self.final_payable_inr - itemized_total)
+
+    @computed_field
+    @property
+    def is_reconciled(self) -> bool:
+        """Return whether itemized components sum exactly to ``final_payable_inr``.
+
+        Returns:
+            ``True`` when ``reconciliation_diff_inr`` is ``0.00``.
+        """
+        return self.reconciliation_diff_inr == Decimal("0.00")
 
 
 class PlatformQuoteStatus(StrEnum):

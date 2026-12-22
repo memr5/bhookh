@@ -243,6 +243,42 @@ def _format_meta(quote: PlatformQuote) -> str:
     return " | ".join(parts) if parts else "-"
 
 
+def _fmt_signed_inr(value: Decimal | None) -> str:
+    """Format a signed Decimal INR adjustment as ``+₹X.XX``, ``-₹X.XX``, or ``₹0.00``.
+
+    Args:
+        value: Optional signed monetary amount in INR.
+
+    Returns:
+        Formatted signed rupee string or ``"-"`` when ``None``.
+    """
+    if value is None:
+        return "-"
+    if value > Decimal("0.00"):
+        return f"+₹{value:.2f}"
+    if value < Decimal("0.00"):
+        return f"-₹{abs(value):.2f}"
+    return "₹0.00"
+
+
+def _format_other_discount(quote: PlatformQuote) -> str:
+    """Format automatic non-coupon discount or fee waiver for a platform quote.
+
+    Args:
+        quote: Platform quote with optional landed cost breakdown.
+
+    Returns:
+        Formatted discount string with optional label, ``"None"``, or ``"-"``.
+    """
+    if quote.status is not PlatformQuoteStatus.AVAILABLE or quote.cost is None:
+        return "-"
+    discount = quote.cost.other_discount_inr
+    if discount <= Decimal("0.00"):
+        return "None"
+    label = quote.cost.other_discount_label
+    return f"-{_fmt_inr(discount)} ({label})" if label else f"-{_fmt_inr(discount)}"
+
+
 def _render_single_comparison(comp: RestaurantComparison, console: Console) -> None:
     """Render a side-by-side Rich table for one ``RestaurantComparison``.
 
@@ -304,7 +340,40 @@ def _render_single_comparison(comp: RestaurantComparison, console: Console) -> N
         _fmt_inr(sw_cost.taxes_gst_inr) if sw_cost else "-",
         _fmt_inr(zm_cost.taxes_gst_inr) if zm_cost else "-",
     )
+    if (sw_cost is not None and sw_cost.other_charges_inr > Decimal("0.00")) or (
+        zm_cost is not None and zm_cost.other_charges_inr > Decimal("0.00")
+    ):
+        table.add_row(
+            "Other Charges",
+            _fmt_inr(sw_cost.other_charges_inr) if sw_cost else "-",
+            _fmt_inr(zm_cost.other_charges_inr) if zm_cost else "-",
+        )
     table.add_row("Coupon Applied", _format_coupon(comp.swiggy), _format_coupon(comp.zomato))
+    if (sw_cost is not None and sw_cost.other_discount_inr > Decimal("0.00")) or (
+        zm_cost is not None and zm_cost.other_discount_inr > Decimal("0.00")
+    ):
+        table.add_row(
+            "Discount / Waiver",
+            _format_other_discount(comp.swiggy),
+            _format_other_discount(comp.zomato),
+        )
+    if (sw_cost is not None and sw_cost.rounding_adjustment_inr != Decimal("0.00")) or (
+        zm_cost is not None and zm_cost.rounding_adjustment_inr != Decimal("0.00")
+    ):
+        table.add_row(
+            "Rounding",
+            _fmt_signed_inr(sw_cost.rounding_adjustment_inr) if sw_cost else "-",
+            _fmt_signed_inr(zm_cost.rounding_adjustment_inr) if zm_cost else "-",
+        )
+    sw_diff = sw_cost.reconciliation_diff_inr if sw_cost else Decimal("0.00")
+    zm_diff = zm_cost.reconciliation_diff_inr if zm_cost else Decimal("0.00")
+    has_unexplained = sw_diff != Decimal("0.00") or zm_diff != Decimal("0.00")
+    if has_unexplained:
+        table.add_row(
+            "Unexplained Adj.",
+            _fmt_signed_inr(sw_diff) if sw_cost else "-",
+            _fmt_signed_inr(zm_diff) if zm_cost else "-",
+        )
     table.add_row(
         Text("Final Payable", style="bold"),
         Text(_fmt_inr(sw_cost.final_payable_inr) if sw_cost else "-", style="bold cyan"),
@@ -313,6 +382,12 @@ def _render_single_comparison(comp: RestaurantComparison, console: Console) -> N
     table.add_row("ETA / Rating", _format_meta(comp.swiggy), _format_meta(comp.zomato))
 
     console.print(table)
+
+    if has_unexplained:
+        console.print(
+            "[bold yellow]Reconciliation Note:[/bold yellow] one or more platforms returned an "
+            "unexplained adjustment; the live Final Payable total remains authoritative."
+        )
 
     if comp.cheaper_platform is not None and comp.savings_inr is not None:
         winner_name = _PLATFORM_DISPLAY.get(comp.cheaper_platform, comp.cheaper_platform.value)

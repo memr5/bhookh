@@ -235,3 +235,86 @@ def test_platform_quote_validates_and_gates_cart_url_by_availability() -> None:
         cart_url="https://www.swiggy.com/checkout",
     )
     assert unavailable.cart_url is None
+
+
+def test_landed_cost_reconciliation_fields_defaults_and_validation() -> None:
+    cost = LandedCostBreakdown(
+        item_subtotal_inr=Decimal("100.00"),
+        taxes_gst_inr=Decimal("5.00"),
+        final_payable_inr=Decimal("105.00"),
+    )
+    assert cost.other_charges_inr == Decimal("0.00")
+    assert cost.other_discount_inr == Decimal("0.00")
+    assert cost.other_discount_label is None
+    assert cost.rounding_adjustment_inr == Decimal("0.00")
+    assert cost.reconciliation_diff_inr == Decimal("0.00")
+    assert cost.is_reconciled is True
+
+    # Blank label normalizes to None; rounding accepts signed decimals quantized to 2dp
+    signed = LandedCostBreakdown(
+        item_subtotal_inr=Decimal("100.00"),
+        other_discount_inr=Decimal("10.005"),
+        other_discount_label="   ",
+        rounding_adjustment_inr=Decimal("-0.236"),
+        final_payable_inr=Decimal("89.75"),
+    )
+    assert signed.other_discount_inr == Decimal("10.01")
+    assert signed.other_discount_label is None
+    assert signed.rounding_adjustment_inr == Decimal("-0.24")
+    assert signed.reconciliation_diff_inr == Decimal("0.00")
+    assert signed.is_reconciled is True
+
+    with pytest.raises(ValidationError):
+        LandedCostBreakdown(
+            item_subtotal_inr=Decimal("100.00"),
+            other_charges_inr=Decimal("-1.00"),
+            final_payable_inr=Decimal("99.00"),
+        )
+
+    with pytest.raises(ValidationError):
+        LandedCostBreakdown(
+            item_subtotal_inr=Decimal("100.00"),
+            other_discount_inr=Decimal("-5.00"),
+            final_payable_inr=Decimal("95.00"),
+        )
+
+
+def test_landed_cost_burger_king_reconciliation_and_unexplained_diff() -> None:
+    # Zomato: 75 + 66 + 14.99 + 5.26 - 63.74 = 97.51
+    zomato = LandedCostBreakdown(
+        item_subtotal_inr=Decimal("75.00"),
+        delivery_fee_inr=Decimal("66.00"),
+        platform_fee_inr=Decimal("14.99"),
+        taxes_gst_inr=Decimal("5.26"),
+        other_discount_inr=Decimal("63.74"),
+        other_discount_label="Free delivery waiver",
+        final_payable_inr=Decimal("97.51"),
+    )
+    assert zomato.reconciliation_diff_inr == Decimal("0.00")
+    assert zomato.is_reconciled is True
+
+    # Swiggy: 75 + 26.98 (bundled charges) + 0.02 rounding = 102.00
+    swiggy = LandedCostBreakdown(
+        item_subtotal_inr=Decimal("75.00"),
+        other_charges_inr=Decimal("26.98"),
+        rounding_adjustment_inr=Decimal("0.02"),
+        final_payable_inr=Decimal("102.00"),
+    )
+    assert swiggy.reconciliation_diff_inr == Decimal("0.00")
+    assert swiggy.is_reconciled is True
+
+    # Unexplained residual difference stays visible without overriding final_payable_inr
+    unreconciled = LandedCostBreakdown(
+        item_subtotal_inr=Decimal("75.00"),
+        delivery_fee_inr=Decimal("66.00"),
+        platform_fee_inr=Decimal("14.99"),
+        taxes_gst_inr=Decimal("5.26"),
+        final_payable_inr=Decimal("97.51"),
+    )
+    assert unreconciled.reconciliation_diff_inr == Decimal("-63.74")
+    assert unreconciled.is_reconciled is False
+
+    # JSON serialization includes computed reconciliation fields
+    dumped = unreconciled.model_dump(mode="json")
+    assert dumped["reconciliation_diff_inr"] == "-63.74"
+    assert dumped["is_reconciled"] is False

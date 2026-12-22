@@ -95,6 +95,11 @@ Rules:
      exclude bank/card/UPI-only offers).
    - Skip `get_food_cart` when cart and coupon responses already supply item subtotal,
      charges/taxes, discount, and final payable total in INR.
+   - Reconcile cost lines honestly: put pure GST/tax in `taxes_gst_inr`, bundled/combined charges
+     (e.g. "Taxes & Charges" without GST split, small-order fee) in `other_charges_inr`,
+     non-coupon waivers/discounts in `other_discount_inr` (with `other_discount_label`; never
+     double-count with `coupon`), and minor rounding in `rounding_adjustment_inr`. Record the
+     live payable total verbatim in `final_payable_inr`.
    - Record any returned cart/checkout URL verbatim in `cart_url`; never fabricate one (else `null`).
    - Leave compared items in the cart.
    - If an item is out of stock (`inStock: 0`) or missing, record its name in `missing_items`.
@@ -122,6 +127,11 @@ Rules:
      otherwise minimum required ₹0 options, or lowest-priced valid options).
    - Trust `total_amount` from `create_cart` as the final payable total in INR alongside any
      returned item subtotal, charges/taxes, and applied coupon discount.
+   - Reconcile cost lines honestly: if a delivery/platform fee is waived or discounted (e.g. Gold
+     free delivery), record the net fee paid or record both the gross fee and matching waiver in
+     `other_discount_inr` (with `other_discount_label`; never double-count with `coupon`). Put
+     pure GST in `taxes_gst_inr`, combined/non-tax charges in `other_charges_inr`, and minor
+     bill rounding in `rounding_adjustment_inr`.
    - Copy `cart_url` verbatim when returned by the tools; never fabricate one (else `null`).
    - Leave compared items in the cart.
    - If an item is out of stock (`inStock: 0`) or missing, record its name in `missing_items`.
