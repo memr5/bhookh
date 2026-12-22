@@ -7,6 +7,7 @@ from copy import deepcopy
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from langchain_core.tools import StructuredTool
 from langchain_google_genai._function_utils import convert_to_genai_function_declarations
@@ -15,10 +16,14 @@ from mcp.types import CallToolResult, TextContent
 
 from bhookh.auth.models import Platform
 from bhookh.mcp.client import (
+    CartSnapshot,
     load_filtered_platform_tools,
+    make_swiggy_interceptor,
     sanitize_tool_json_schema,
     swiggy_structured_content_interceptor,
 )
+from bhookh.mcp.overrides import PlatformToolOverrides, ToolOverridesConfig
+from bhookh.mcp.policy import is_tool_allowed
 
 
 def _swiggy_search_menu_schema() -> dict[str, Any]:
@@ -433,3 +438,305 @@ async def test_load_filtered_platform_tools_registers_interceptor_only_for_swigg
     zomato_kwargs = mock_load.call_args_list[1].kwargs
     assert swiggy_kwargs["tool_interceptors"] == [swiggy_structured_content_interceptor]
     assert zomato_kwargs.get("tool_interceptors") is None
+
+
+@pytest.mark.asyncio
+async def test_load_filtered_platform_tools_applies_swiggy_worker_overrides() -> None:
+    async def _noop(**kwargs: Any) -> str:
+        return str(kwargs)
+
+    search_menu_schema = _swiggy_search_menu_schema()
+    expected_sanitized = sanitize_tool_json_schema(search_menu_schema)
+
+    raw_tools = [
+        StructuredTool(
+            name="search_menu",
+            description="Verbose live server search_menu description",
+            args_schema=deepcopy(search_menu_schema),
+            coroutine=_noop,
+        ),
+        StructuredTool(
+            name="get_addresses",
+            description="Fetch saved addresses",
+            args_schema={"type": "object", "properties": {}},
+            coroutine=_noop,
+        ),
+        StructuredTool(
+            name="get_food_order_details",
+            description="Fetch order details",
+            args_schema={"type": "object", "properties": {}},
+            coroutine=_noop,
+        ),
+        StructuredTool(
+            name="flush_food_cart",
+            description="Flush cart",
+            args_schema={"type": "object", "properties": {}},
+            coroutine=_noop,
+        ),
+        StructuredTool(
+            name="search_brand_new_offers",
+            description="Live description for new allowed tool",
+            args_schema={"type": "object", "properties": {"query": {"type": "string"}}},
+            coroutine=_noop,
+        ),
+        StructuredTool(
+            name="place_food_order",
+            description="Blocked order tool",
+            args_schema={"type": "object", "properties": {}},
+            coroutine=_noop,
+        ),
+    ]
+
+    mock_session = MagicMock()
+    with patch("bhookh.mcp.client.load_mcp_tools", new=AsyncMock(return_value=raw_tools)):
+        tools = await load_filtered_platform_tools(
+            Platform.SWIGGY,
+            mock_session,
+            apply_worker_overrides=True,
+        )
+
+    by_name = {t.name: t for t in tools}
+    assert set(by_name.keys()) == {"search_menu", "search_brand_new_offers"}
+    # Known override replaces description without mutating live args_schema
+    assert by_name["search_menu"].description != "Verbose live server search_menu description"
+    assert by_name["search_menu"].args_schema == expected_sanitized
+    # Unknown allowed tool preserves live description verbatim
+    assert by_name["search_brand_new_offers"].description == "Live description for new allowed tool"
+    # Policy allowlisting remains intact for fetch_saved_addresses callers
+    assert is_tool_allowed(Platform.SWIGGY, "get_addresses") is True
+    assert is_tool_allowed(Platform.ZOMATO, "get_saved_addresses_for_user") is True
+
+
+@pytest.mark.asyncio
+async def test_load_filtered_platform_tools_applies_zomato_worker_overrides_and_stale_noop() -> (
+    None
+):
+    async def _noop(**kwargs: Any) -> str:
+        return str(kwargs)
+
+    create_cart_schema = {
+        "type": "object",
+        "properties": {"res_id": {"type": "string"}, "address_id": {"type": "string"}},
+        "required": ["res_id", "address_id"],
+    }
+    raw_tools = [
+        StructuredTool(
+            name="create_cart",
+            description="Verbose Zomato create_cart description",
+            args_schema=deepcopy(create_cart_schema),
+            coroutine=_noop,
+        ),
+        StructuredTool(
+            name="get_saved_addresses_for_user",
+            description="Saved addresses",
+            args_schema={"type": "object", "properties": {}},
+            coroutine=_noop,
+        ),
+        StructuredTool(
+            name="get_order_tracking_info",
+            description="Order tracking",
+            args_schema={"type": "object", "properties": {}},
+            coroutine=_noop,
+        ),
+    ]
+    custom_overrides = ToolOverridesConfig(
+        zomato=PlatformToolOverrides(
+            excluded_tools=("get_saved_addresses_for_user", "nonexistent_stale_tool"),
+            descriptions={"create_cart": "Concise create_cart."},
+        )
+    )
+
+    mock_session = MagicMock()
+    with patch("bhookh.mcp.client.load_mcp_tools", new=AsyncMock(return_value=raw_tools)):
+        tools = await load_filtered_platform_tools(
+            Platform.ZOMATO,
+            mock_session,
+            apply_worker_overrides=True,
+            overrides=custom_overrides,
+        )
+
+    by_name = {t.name: t for t in tools}
+    assert set(by_name.keys()) == {"create_cart", "get_order_tracking_info"}
+    assert by_name["create_cart"].description == "Concise create_cart."
+    assert by_name["create_cart"].args_schema == create_cart_schema
+
+
+@pytest.mark.asyncio
+async def test_load_filtered_platform_tools_default_leaves_worker_overrides_off() -> None:
+    async def _noop(**kwargs: Any) -> str:
+        return str(kwargs)
+
+    raw_tools = [
+        StructuredTool(
+            name="get_addresses",
+            description="Original description",
+            args_schema={"type": "object", "properties": {}},
+            coroutine=_noop,
+        ),
+    ]
+
+    mock_session = MagicMock()
+    with patch("bhookh.mcp.client.load_mcp_tools", new=AsyncMock(return_value=raw_tools)):
+        tools = await load_filtered_platform_tools(Platform.SWIGGY, mock_session)
+
+    assert [t.name for t in tools] == ["get_addresses"]
+    assert tools[0].description == "Original description"
+
+
+def test_cart_snapshot_defaults() -> None:
+    snapshot = CartSnapshot()
+    assert snapshot.last_cart_text is None
+    assert snapshot.last_coupon_text is None
+    assert snapshot.has_cart_url is False
+
+
+@pytest.mark.asyncio
+async def test_swiggy_interceptor_strips_coupon_uuid_and_passes_through_without_uuid() -> None:
+    interceptor = make_swiggy_interceptor()
+    req = MCPToolCallRequest(name="fetch_food_coupons", args={}, server_name="swiggy")
+
+    with_uuid = CallToolResult(
+        content=[
+            TextContent(
+                type="text",
+                text=(
+                    "1. FLAT150 (code: 550e8400-e29b-41d4-a716-446655440000) - Save Rs 150\n"
+                    "2. WELCOME50 (code: A1B2C3D4-E5F6-7890-ABCD-EF1234567890) - Save Rs 50"
+                ),
+            )
+        ],
+        isError=False,
+    )
+    out = await interceptor(req, AsyncMock(return_value=with_uuid))
+    assert isinstance(out, CallToolResult)
+    assert isinstance(out.content[0], TextContent)
+    assert "550e8400-e29b-41d4-a716-446655440000" not in out.content[0].text
+    assert "A1B2C3D4-E5F6-7890-ABCD-EF1234567890" not in out.content[0].text
+    assert "1. FLAT150 - Save Rs 150" in out.content[0].text
+    assert "2. WELCOME50 - Save Rs 50" in out.content[0].text
+
+    without_uuid = CallToolResult(
+        content=[TextContent(type="text", text="1. FLAT150 - Save Rs 150")],
+        isError=False,
+    )
+    out_plain = await interceptor(req, AsyncMock(return_value=without_uuid))
+    assert out_plain is without_uuid
+
+
+@pytest.mark.asyncio
+async def test_swiggy_interceptor_tracks_cart_snapshot_and_resets_coupon_on_cart_update() -> None:
+    snapshot = CartSnapshot()
+    interceptor = make_swiggy_interceptor(snapshot)
+
+    cart_req = MCPToolCallRequest(name="update_food_cart", args={}, server_name="swiggy")
+    coupon_req = MCPToolCallRequest(name="apply_food_coupon", args={}, server_name="swiggy")
+
+    cart_ok_1 = CallToolResult(
+        content=[
+            TextContent(
+                type="text",
+                text="Cart updated. TO PAY: 399. Link: https://www.swiggy.com/cart",
+            )
+        ],
+        structuredContent={"statusCode": 0},
+        isError=False,
+    )
+    await interceptor(cart_req, AsyncMock(return_value=cart_ok_1))
+    assert snapshot.last_cart_text == "Cart updated. TO PAY: 399. Link: https://www.swiggy.com/cart"
+    assert snapshot.last_coupon_text is None
+    assert snapshot.has_cart_url is True
+
+    coupon_ok = CallToolResult(
+        content=[TextContent(type="text", text="Coupon FLAT150 applied. New TO PAY: 249.")],
+        isError=False,
+    )
+    await interceptor(coupon_req, AsyncMock(return_value=coupon_ok))
+    assert snapshot.last_coupon_text == "Coupon FLAT150 applied. New TO PAY: 249."
+
+    # Failed coupon must not overwrite last_coupon_text
+    coupon_fail = CallToolResult(
+        content=[TextContent(type="text", text="Coupon invalid.")],
+        isError=True,
+    )
+    await interceptor(coupon_req, AsyncMock(return_value=coupon_fail))
+    assert snapshot.last_coupon_text == "Coupon FLAT150 applied. New TO PAY: 249."
+
+    # Failed cart update must not overwrite last_cart_text or reset coupon
+    cart_fail = CallToolResult(
+        content=[TextContent(type="text", text="Cart update failed")],
+        structuredContent={"statusCode": 1, "successful": False},
+        isError=False,
+    )
+    await interceptor(cart_req, AsyncMock(return_value=cart_fail))
+    assert snapshot.last_cart_text == "Cart updated. TO PAY: 399. Link: https://www.swiggy.com/cart"
+    assert snapshot.last_coupon_text == "Coupon FLAT150 applied. New TO PAY: 249."
+
+    # Subsequent successful cart update resets last_coupon_text
+    cart_ok_2 = CallToolResult(
+        content=[TextContent(type="text", text="Cart updated. TO PAY: 520.")],
+        structuredContent={"statusCode": 0},
+        isError=False,
+    )
+    await interceptor(cart_req, AsyncMock(return_value=cart_ok_2))
+    assert snapshot.last_cart_text == "Cart updated. TO PAY: 520."
+    assert snapshot.last_coupon_text is None
+    assert snapshot.has_cart_url is False
+
+
+@pytest.mark.asyncio
+async def test_swiggy_interceptor_recovers_get_food_cart_error_and_429_from_snapshot() -> None:
+    snapshot = CartSnapshot(
+        last_cart_text="Item total: 300, TO PAY: 360.",
+        last_coupon_text="Coupon SAVE60 applied. TO PAY: 300.",
+    )
+    interceptor = make_swiggy_interceptor(snapshot)
+    req = MCPToolCallRequest(name="get_food_cart", args={}, server_name="swiggy")
+
+    err_result = CallToolResult(
+        content=[TextContent(type="text", text="HTTP 429 Too Many Requests")],
+        isError=True,
+    )
+    out = await interceptor(req, AsyncMock(return_value=err_result))
+    assert isinstance(out, CallToolResult)
+    assert out.isError is False
+    assert isinstance(out.content[0], TextContent)
+    assert "Item total: 300, TO PAY: 360." in out.content[0].text
+    assert "Coupon SAVE60 applied. TO PAY: 300." in out.content[0].text
+    assert "unavailable" in out.content[0].text.lower() or "rate" in out.content[0].text.lower()
+
+    http_req = httpx.Request("POST", "https://mcp.swiggy.com/food")
+    http_resp = httpx.Response(429, request=http_req)
+    rate_limit_exc = httpx.HTTPStatusError(
+        "429 Too Many Requests", request=http_req, response=http_resp
+    )
+    out_429 = await interceptor(req, AsyncMock(side_effect=rate_limit_exc))
+    assert isinstance(out_429, CallToolResult)
+    assert out_429.isError is False
+    assert isinstance(out_429.content[0], TextContent)
+    assert "Item total: 300, TO PAY: 360." in out_429.content[0].text
+
+    # Without snapshot.last_cart_text, errors propagate untouched
+    empty_interceptor = make_swiggy_interceptor(CartSnapshot())
+    assert await empty_interceptor(req, AsyncMock(return_value=err_result)) is err_result
+    with pytest.raises(httpx.HTTPStatusError):
+        await empty_interceptor(req, AsyncMock(side_effect=rate_limit_exc))
+
+    # Non-rate-limit exceptions still propagate even when snapshot is populated
+    with pytest.raises(RuntimeError, match="socket closed"):
+        await interceptor(req, AsyncMock(side_effect=RuntimeError("socket closed")))
+
+
+@pytest.mark.asyncio
+async def test_load_filtered_platform_tools_binds_cart_snapshot_for_swiggy() -> None:
+    snapshot = CartSnapshot()
+    mock_session = MagicMock()
+    mock_load = AsyncMock(return_value=[])
+    with patch("bhookh.mcp.client.load_mcp_tools", new=mock_load):
+        await load_filtered_platform_tools(Platform.SWIGGY, mock_session, cart_snapshot=snapshot)
+        await load_filtered_platform_tools(Platform.ZOMATO, mock_session, cart_snapshot=snapshot)
+
+    swiggy_interceptors = mock_load.call_args_list[0].kwargs["tool_interceptors"]
+    zomato_interceptors = mock_load.call_args_list[1].kwargs.get("tool_interceptors")
+    assert len(swiggy_interceptors) == 1
+    assert swiggy_interceptors[0] is not swiggy_structured_content_interceptor
+    assert zomato_interceptors is None

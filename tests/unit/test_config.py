@@ -252,9 +252,9 @@ def test_build_default_model_passes_provider_api_key(
     result = build_default_model(settings=settings)
     assert result == "fake-llm"
     assert captured["model"] == DEFAULT_MODEL
-    assert captured["kwargs"] == {"api_key": "from-settings-key"}
+    assert captured["kwargs"] == {"api_key": "from-settings-key", "temperature": 0}
 
     captured.clear()
     settings_no_key = BhookhSettings()
     build_default_model(settings=settings_no_key)
-    assert captured["kwargs"] == {}
+    assert captured["kwargs"] == {"temperature": 0}

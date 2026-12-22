@@ -3,18 +3,26 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
 
 from bhookh.agent.graph import run_comparison
 from bhookh.agent.nodes import (
-    _PLATFORM_WORKER_SYSTEM_PROMPT,
+    _SWIGGY_SYSTEM_PROMPT,
+    _ZOMATO_SYSTEM_PROMPT,
+    CravingCandidatesOutput,
     PlatformWorkerOutput,
+    SinglePlatformQuoteOutput,
     _classify_platform_exception,
+    _convert_worker_output,
+    build_compact_user_payload,
+    build_default_model,
 )
-from bhookh.auth.models import Platform
+from bhookh.auth.models import DeliveryLocation, Platform
 from bhookh.auth.provider import AuthRequiredError
+from bhookh.config import BhookhSettings
 from bhookh.models.comparison import (
     CouponApplied,
     FoodQuery,
@@ -625,16 +633,128 @@ async def test_wrapped_http_429_rate_limit_isolates_fault_and_surfaces_clear_mes
     assert all("TaskGroup" not in notice for notice in res.partial_availability_notices)
 
 
-def test_platform_worker_prompt_formats_cleanly_and_handles_required_addons() -> None:
-    rendered = _PLATFORM_WORKER_SYSTEM_PROMPT.format(
-        platform_name="Swiggy Food",
-        address_label="Home",
+def test_static_platform_prompts_are_isolated_and_cover_required_rules() -> None:
+    assert "{address_label}" not in _SWIGGY_SYSTEM_PROMPT
+    assert "{platform_name}" not in _SWIGGY_SYSTEM_PROMPT
+    assert "{address_label}" not in _ZOMATO_SYSTEM_PROMPT
+    assert "{platform_name}" not in _ZOMATO_SYSTEM_PROMPT
+
+    # Swiggy-specific rules
+    assert "Swiggy Food" in _SWIGGY_SYSTEM_PROMPT
+    assert "search_restaurants" in _SWIGGY_SYSTEM_PROMPT
+    assert "before reporting `not_listed`" in _SWIGGY_SYSTEM_PROMPT
+    assert "addressId" in _SWIGGY_SYSTEM_PROMPT
+    assert "UUID" in _SWIGGY_SYSTEM_PROMPT
+    assert "get_food_cart" in _SWIGGY_SYSTEM_PROMPT
+    assert "[REQUIRED]" in _SWIGGY_SYSTEM_PROMPT
+    assert "INVALID_ADDON" in _SWIGGY_SYSTEM_PROMPT
+    assert "inStock" in _SWIGGY_SYSTEM_PROMPT
+    assert "platform_error" in _SWIGGY_SYSTEM_PROMPT
+    assert "out_of_stock" in _SWIGGY_SYSTEM_PROMPT
+    assert "cart_url" in _SWIGGY_SYSTEM_PROMPT
+    assert "Zomato" not in _SWIGGY_SYSTEM_PROMPT
+    assert "create_cart" not in _SWIGGY_SYSTEM_PROMPT
+    assert "total_amount" not in _SWIGGY_SYSTEM_PROMPT
+
+    # Zomato-specific rules
+    assert "Zomato" in _ZOMATO_SYSTEM_PROMPT
+    assert "get_restaurants_for_keyword" in _ZOMATO_SYSTEM_PROMPT
+    assert "before reporting `not_listed`" in _ZOMATO_SYSTEM_PROMPT
+    assert "total_amount" in _ZOMATO_SYSTEM_PROMPT
+    assert "create_cart" in _ZOMATO_SYSTEM_PROMPT
+    assert "cart_url" in _ZOMATO_SYSTEM_PROMPT
+    assert "[REQUIRED]" in _ZOMATO_SYSTEM_PROMPT
+    assert "INVALID_ADDON" in _ZOMATO_SYSTEM_PROMPT
+    assert "inStock" in _ZOMATO_SYSTEM_PROMPT
+    assert "platform_error" in _ZOMATO_SYSTEM_PROMPT
+    assert "out_of_stock" in _ZOMATO_SYSTEM_PROMPT
+    assert "Swiggy" not in _ZOMATO_SYSTEM_PROMPT
+    assert "get_food_cart" not in _ZOMATO_SYSTEM_PROMPT
+    assert "addressId" not in _ZOMATO_SYSTEM_PROMPT
+
+
+def test_build_compact_user_payload_excludes_defaults_and_preserves_raw_query() -> None:
+    import json
+
+    query = FoodQuery(
+        raw_query="I want BMT from Subway ₹300",
+        intent=QueryIntent.SPECIFIC_DISH,
+        restaurant_name="Subway",
+        items=[RequestedItem(name="BMT", quantity=1)],
+    )
+    loc = DeliveryLocation(
+        platform=Platform.SWIGGY,
+        address_id="addr-123",
+        label="Home",
+        formatted_address="123 MG Road, Indiranagar, Bengaluru",
+        building_or_society="Prestige Shantiniketan",
+        is_default=True,
     )
 
-    assert "Swiggy Food" in rendered
-    assert "Home" in rendered
-    assert "{group_id, choice_id}" in rendered
-    assert "[REQUIRED]" in rendered
-    assert "INVALID_ADDON" in rendered
-    assert "platform_error" in rendered
-    assert "out_of_stock" in rendered
+    payload_str = build_compact_user_payload(query, loc)
+
+    # Must be compact JSON (no pretty-print newlines or indentation) and keep UTF-8 chars
+    assert "\n" not in payload_str
+    assert ": " not in payload_str
+    assert "₹300" in payload_str
+
+    parsed = json.loads(payload_str)
+    assert parsed["query"]["raw_query"] == "I want BMT from Subway ₹300"
+    assert parsed["query"]["intent"] == "specific_dish"
+    assert parsed["query"]["restaurant_name"] == "Subway"
+    # Defaults and None values are excluded
+    assert "address_hint" not in parsed["query"]
+    assert "constraints" not in parsed["query"]
+    assert parsed["query"]["items"] == [{"name": "BMT"}]
+    # Minimal selected_address
+    assert parsed["selected_address"] == {
+        "address_id": "addr-123",
+        "label": loc.display_name,
+    }
+
+
+def test_slim_worker_output_schemas_convert_to_platform_worker_output() -> None:
+    assert "resolved_address_label" not in SinglePlatformQuoteOutput.model_fields
+    assert "address_clarification" not in SinglePlatformQuoteOutput.model_fields
+    assert "candidates" not in SinglePlatformQuoteOutput.model_fields
+
+    assert "resolved_address_label" not in CravingCandidatesOutput.model_fields
+    assert "address_clarification" not in CravingCandidatesOutput.model_fields
+    assert "primary_quote" not in CravingCandidatesOutput.model_fields
+
+    quote = _quote(Platform.SWIGGY, "Subway", "289.00", item_name="Italian BMT")
+    single = SinglePlatformQuoteOutput(quote=quote)
+    single_out = _convert_worker_output(single, "Home — Indiranagar")
+    assert isinstance(single_out, PlatformWorkerOutput)
+    assert single_out.resolved_address_label == "Home — Indiranagar"
+    assert single_out.primary_quote == quote
+    assert single_out.candidates == []
+
+    craving = CravingCandidatesOutput(candidates=[quote])
+    craving_out = _convert_worker_output(craving, "Work")
+    assert isinstance(craving_out, PlatformWorkerOutput)
+    assert craving_out.resolved_address_label == "Work"
+    assert craving_out.primary_quote is None
+    assert craving_out.candidates == [quote]
+
+
+def test_build_default_model_passes_temperature_zero() -> None:
+    fake_model = MagicMock()
+    settings_with_key = BhookhSettings(model="google_genai:gemini-2.5-flash", google_api_key="test")
+    with patch("bhookh.agent.nodes.init_chat_model", return_value=fake_model) as mock_init:
+        model = build_default_model(settings=settings_with_key)
+    assert model is fake_model
+    mock_init.assert_called_once_with(
+        "google_genai:gemini-2.5-flash",
+        api_key="test",
+        temperature=0,
+    )
+
+    settings_no_key = BhookhSettings(model="openai:gpt-4o-mini", openai_api_key=None)
+    with patch("bhookh.agent.nodes.init_chat_model", return_value=fake_model) as mock_init:
+        model = build_default_model(settings=settings_no_key)
+    assert model is fake_model
+    mock_init.assert_called_once_with(
+        "openai:gpt-4o-mini",
+        temperature=0,
+    )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from copy import deepcopy
@@ -24,9 +25,22 @@ from bhookh.auth.models import Platform, get_platform_endpoint_config
 from bhookh.auth.provider import AuthRequiredError, build_oauth_provider
 from bhookh.auth.storage import FileTokenStorage
 from bhookh.config import BhookhSettings, get_settings
+from bhookh.mcp.overrides import ToolOverridesConfig, load_tool_overrides
 from bhookh.mcp.policy import is_tool_allowed
 
 _DEFAULT_REDIRECT = "http://127.0.0.1:8765/callback"
+_COUPON_UUID_SUFFIX_RE = re.compile(
+    r"\s*\(code:\s*[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\)"
+)
+_URL_RE = re.compile(r"https?://\S+")
+
+
+class CartSnapshot(BaseModel):
+    """Per-worker snapshot of the latest successful Swiggy cart and coupon responses."""
+
+    last_cart_text: str | None = None
+    last_coupon_text: str | None = None
+    has_cart_url: bool = False
 
 
 class _AddonGroupConstraint(BaseModel):
@@ -137,55 +151,182 @@ def _format_cart_error_text(payload: _CartErrorPayload) -> str:
     return " ".join(details)
 
 
-async def swiggy_structured_content_interceptor(
-    request: MCPToolCallRequest,
-    handler: Callable[[MCPToolCallRequest], Awaitable[MCPToolCallResult]],
-) -> MCPToolCallResult:
-    """Surface Swiggy ``structuredContent`` addon constraints and hidden cart errors.
-
-    ``langchain-mcp-adapters`` places ``structuredContent`` on ``ToolMessage.artifact``,
-    which is not forwarded to the LLM. This interceptor exposes:
-    - ``search_menu`` addon ``minAddons``/``maxAddons`` and ``inStock`` metadata.
-    - ``update_food_cart`` failures masked behind ``isError=False`` / ``"Cart is empty."``.
+def _extract_result_text(result: CallToolResult) -> str:
+    """Join all ``TextContent`` blocks from a ``CallToolResult`` into one string.
 
     Args:
-        request: Outgoing MCP tool call request.
-        handler: Next callable executing the remote MCP tool.
+        result: MCP tool call result envelope.
 
     Returns:
-        Original result for unaffected tools/responses, or an enriched ``CallToolResult``.
+        Newline-joined text content (empty string when no text blocks exist).
     """
-    result = await handler(request)
-    if not isinstance(result, CallToolResult) or result.isError:
+    parts = [item.text for item in result.content if isinstance(item, TextContent)]
+    return "\n".join(parts)
+
+
+def _is_rate_limit_exception(exc: Exception) -> bool:
+    """Return ``True`` when an exception indicates an HTTP 429 or rate-limit failure.
+
+    Args:
+        exc: Exception raised while calling a remote MCP tool.
+
+    Returns:
+        ``True`` if the failure is an HTTP 429 or rate-limit error.
+    """
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
+        return True
+    message = str(exc).lower()
+    return "429" in message or "too many requests" in message or "rate limit" in message
+
+
+def _build_cart_snapshot_fallback(snapshot: CartSnapshot) -> CallToolResult:
+    """Build a non-fatal ``CallToolResult`` from captured live cart and coupon text.
+
+    Args:
+        snapshot: Per-worker cart snapshot holding at least ``last_cart_text``.
+
+    Returns:
+        Non-error ``CallToolResult`` carrying the captured totals and a terse note.
+    """
+    parts: list[str] = []
+    if snapshot.last_cart_text:
+        parts.append(snapshot.last_cart_text)
+    if snapshot.last_coupon_text:
+        parts.append(snapshot.last_coupon_text)
+    parts.append(
+        "Note: Follow-up get_food_cart refresh was unavailable/rate-limited; "
+        "using the last captured live cart totals above."
+    )
+    return CallToolResult(
+        content=[TextContent(type="text", text="\n".join(parts))],
+        isError=False,
+    )
+
+
+def _strip_coupon_uuid_suffixes(result: CallToolResult) -> CallToolResult:
+    """Strip opaque UUID ``(code: ...)`` suffixes from Swiggy ``fetch_food_coupons`` text.
+
+    Args:
+        result: Original ``CallToolResult`` from ``fetch_food_coupons``.
+
+    Returns:
+        Original ``result`` when no UUID suffix matches, otherwise a copy with stripped text.
+    """
+    changed = False
+    new_content = []
+    for item in result.content:
+        if isinstance(item, TextContent):
+            stripped = _COUPON_UUID_SUFFIX_RE.sub("", item.text)
+            if stripped != item.text:
+                changed = True
+                new_content.append(item.model_copy(update={"text": stripped}))
+                continue
+        new_content.append(item)
+    if not changed:
         return result
+    return result.model_copy(update={"content": new_content})
 
-    structured = result.structuredContent
-    if not isinstance(structured, dict):
-        return result
 
-    if request.name == "search_menu":
-        summary = _format_search_menu_customizations(structured)
-        if summary is None:
-            return result
-        return result.model_copy(
-            update={"content": [*result.content, TextContent(type="text", text=summary)]}
-        )
+def make_swiggy_interceptor(snapshot: CartSnapshot | None = None) -> ToolCallInterceptor:
+    """Create a Swiggy MCP tool interceptor optionally bound to a ``CartSnapshot``.
 
-    if request.name == "update_food_cart":
+    Preserves addon constraint enrichment on ``search_menu`` and hidden error surfacing on
+    ``update_food_cart``, strips misleading coupon UUID suffixes on ``fetch_food_coupons``,
+    records successful cart/coupon responses, and recovers from failed or rate-limited
+    ``get_food_cart`` calls when ``snapshot.last_cart_text`` is available.
+
+    Args:
+        snapshot: Optional per-worker ``CartSnapshot`` instance for tracking live quotes.
+
+    Returns:
+        Async ``ToolCallInterceptor`` callable for ``load_mcp_tools``.
+    """
+
+    async def _intercept(
+        request: MCPToolCallRequest,
+        handler: Callable[[MCPToolCallRequest], Awaitable[MCPToolCallResult]],
+    ) -> MCPToolCallResult:
         try:
-            payload = _CartErrorPayload.model_validate(structured)
-        except ValidationError:
-            return result
-        if not payload.is_failure:
-            return result
-        return result.model_copy(
-            update={
-                "isError": True,
-                "content": [TextContent(type="text", text=_format_cart_error_text(payload))],
-            }
-        )
+            result = await handler(request)
+        except Exception as exc:
+            if (
+                request.name == "get_food_cart"
+                and snapshot is not None
+                and snapshot.last_cart_text is not None
+                and _is_rate_limit_exception(exc)
+            ):
+                return _build_cart_snapshot_fallback(snapshot)
+            raise
 
-    return result
+        if not isinstance(result, CallToolResult):
+            return result
+
+        if request.name == "get_food_cart":
+            if result.isError and snapshot is not None and snapshot.last_cart_text is not None:
+                return _build_cart_snapshot_fallback(snapshot)
+            return result
+
+        if result.isError:
+            return result
+
+        if request.name == "fetch_food_coupons":
+            return _strip_coupon_uuid_suffixes(result)
+
+        structured = result.structuredContent
+
+        if request.name == "apply_food_coupon":
+            if snapshot is not None:
+                if isinstance(structured, dict):
+                    try:
+                        payload = _CartErrorPayload.model_validate(structured)
+                    except ValidationError:
+                        payload = None
+                    if payload is not None and payload.is_failure:
+                        return result
+                text = _extract_result_text(result).strip()
+                if text:
+                    snapshot.last_coupon_text = text
+            return result
+
+        if request.name == "search_menu":
+            if not isinstance(structured, dict):
+                return result
+            summary = _format_search_menu_customizations(structured)
+            if summary is None:
+                return result
+            return result.model_copy(
+                update={"content": [*result.content, TextContent(type="text", text=summary)]}
+            )
+
+        if request.name == "update_food_cart":
+            if isinstance(structured, dict):
+                try:
+                    payload = _CartErrorPayload.model_validate(structured)
+                except ValidationError:
+                    payload = None
+                if payload is not None and payload.is_failure:
+                    return result.model_copy(
+                        update={
+                            "isError": True,
+                            "content": [
+                                TextContent(type="text", text=_format_cart_error_text(payload))
+                            ],
+                        }
+                    )
+            if snapshot is not None:
+                text = _extract_result_text(result).strip()
+                if text:
+                    snapshot.last_cart_text = text
+                    snapshot.last_coupon_text = None
+                    snapshot.has_cart_url = bool(_URL_RE.search(text))
+            return result
+
+        return result
+
+    return _intercept
+
+
+swiggy_structured_content_interceptor: ToolCallInterceptor = make_swiggy_interceptor()
 
 
 @asynccontextmanager
@@ -365,21 +506,63 @@ def filter_allowed_tools(platform: Platform, tools: Sequence[BaseTool]) -> list[
     return [tool for tool in tools if is_tool_allowed(platform, tool.name)]
 
 
+def _apply_worker_overrides(
+    platform: Platform,
+    tools: Sequence[BaseTool],
+    overrides: ToolOverridesConfig,
+) -> list[BaseTool]:
+    """Apply worker-level exclusions and description overrides without mutating schemas.
+
+    Args:
+        platform: Platform owning the tools.
+        tools: Safety-filtered, schema-sanitized tools.
+        overrides: Validated overrides configuration.
+
+    Returns:
+        Filtered tool list with known descriptions replaced and live ``args_schema`` untouched.
+    """
+    platform_overrides = overrides.swiggy if platform is Platform.SWIGGY else overrides.zomato
+    excluded = set(platform_overrides.excluded_tools)
+    result: list[BaseTool] = []
+    for tool in tools:
+        if tool.name in excluded:
+            continue
+        new_description = platform_overrides.descriptions.get(tool.name)
+        if new_description is not None:
+            result.append(tool.model_copy(update={"description": new_description}))
+        else:
+            result.append(tool)
+    return result
+
+
 async def load_filtered_platform_tools(
     platform: Platform,
     session: ClientSession,
+    *,
+    apply_worker_overrides: bool = False,
+    cart_snapshot: CartSnapshot | None = None,
+    overrides: ToolOverridesConfig | None = None,
 ) -> list[BaseTool]:
     """Load LangChain tools from an MCP session, apply safety filtering, and sanitize schemas.
 
     Args:
         platform: Target platform.
         session: Initialized MCP ``ClientSession``.
+        apply_worker_overrides: When ``True``, apply worker exclusions and description overrides
+            from ``overrides`` (or the packaged default) after policy filtering and sanitization.
+        cart_snapshot: Optional per-worker ``CartSnapshot`` bound to the Swiggy interceptor.
+        overrides: Optional pre-loaded ``ToolOverridesConfig`` overriding the packaged default.
 
     Returns:
         Safety-filtered, schema-sanitized list of LangChain ``BaseTool`` objects.
     """
+    interceptor = (
+        make_swiggy_interceptor(cart_snapshot)
+        if cart_snapshot is not None
+        else swiggy_structured_content_interceptor
+    )
     interceptors: list[ToolCallInterceptor] | None = (
-        [swiggy_structured_content_interceptor] if platform is Platform.SWIGGY else None
+        [interceptor] if platform is Platform.SWIGGY else None
     )
     raw_tools = await load_mcp_tools(
         session,
@@ -388,4 +571,8 @@ async def load_filtered_platform_tools(
         tool_interceptors=interceptors,
     )
     allowed_tools = filter_allowed_tools(platform, raw_tools)
-    return [_sanitize_tool(tool) for tool in allowed_tools]
+    sanitized_tools = [_sanitize_tool(tool) for tool in allowed_tools]
+    if not apply_worker_overrides:
+        return sanitized_tools
+    resolved_overrides = overrides if overrides is not None else load_tool_overrides()
+    return _apply_worker_overrides(platform, sanitized_tools, resolved_overrides)

@@ -16,11 +16,16 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from mcp import ClientSession
 from pydantic import BaseModel, Field
 
+from bhookh.agent.middleware import TokenReductionMiddleware
 from bhookh.auth.models import Platform
 from bhookh.auth.provider import AuthRequiredError
 from bhookh.config import BhookhSettings, get_settings
 from bhookh.mcp.addresses import fetch_saved_addresses, resolve_delivery_location
-from bhookh.mcp.client import load_filtered_platform_tools, open_platform_mcp_session
+from bhookh.mcp.client import (
+    CartSnapshot,
+    load_filtered_platform_tools,
+    open_platform_mcp_session,
+)
 from bhookh.mcp.errors import (
     format_leaf_errors,
     format_rate_limit_message,
@@ -72,37 +77,81 @@ Classify the user's natural-language input into a structured FoodQuery:
   (label like "Home"/"Work" or building/society name like "Prestige Shantiniketan") if mentioned.
 """
 
-_PLATFORM_WORKER_SYSTEM_PROMPT = """\
-You are a read-only food delivery price-lookup worker for {platform_name}.
-Your job is to find the exact live landed cost for the user's request using the provided MCP tools.
+_SWIGGY_SYSTEM_PROMPT = """\
+You are a read-only food delivery price-lookup worker for Swiggy Food.
+Find the exact live landed cost using the provided MCP tools.
 
-Strict Rules:
-1. NEVER attempt to place an order, check out, or initiate payment (those tools are blocked).
-2. Use the pre-resolved delivery address from `selected_address` ('{address_label}'). Pass
-   `selected_address.address_id` directly as `addressId` (Swiggy Food) or `address_id` (Zomato)
-   on search, menu, and cart tool calls instead of redundantly calling `get_addresses`.
-3. Search for the requested restaurant/dish(es). For specific dishes or multi-item meals:
-   - Flush/update the cart with the exact requested items and quantities.
+Rules:
+1. Never place an order, check out, or initiate payment.
+2. Pass `selected_address.address_id` directly as `addressId` on search, menu, and cart calls.
+3. For specific dishes or multi-item meals:
+   - Always call `search_restaurants` first before reporting `not_listed`; never return a final
+     quote before running a search tool. Then search the menu and update the cart with the exact
+     requested items and quantities.
    - For customizable items with mandatory addon groups (`[REQUIRED]`, `min >= 1`), include valid
-     selections matching the chosen variant for every required group (send `{{group_id, choice_id}}`
-     in snake_case). Honor explicit user preferences first; otherwise pick the minimum required
-     number of ₹0 (free) options, or the lowest-priced valid option(s) if no ₹0 option exists.
-   - Fetch available coupons and apply the single best eligible coupon (excluding bank/card/UPI-only offers).
-   - Read the live cart breakdown (item subtotal, packaging, delivery fee, surge fee, platform fee, GST/taxes,
-     applied coupon discount, and final payable total in INR).
-   - If the cart tools return a direct cart or checkout URL/deep link, record it verbatim in `cart_url`.
-     NEVER invent, guess, or fabricate a URL; if no URL is returned by the tools, set `cart_url` to `null`.
-   - Leave the compared items in the cart so the user can check out manually later.
-   - If an item is genuinely out of stock (`inStock: 0`) or missing from the menu, record its name in `missing_items`.
-   - If an item is listed as in stock (`inStock: 1`) but cart update fails with a validation or addon
-     rejection (e.g. `INVALID_ADDON`, non-zero `statusCode`, or `successful: false`), retry with the
-     missing required addon groups; if it still fails, report `status: "platform_error"` with the actual
-     rejection reason rather than `"out_of_stock"`.
-4. For craving discovery, find up to 3 top matching restaurant/dish options respecting budget, dietary,
-   cuisine, and fast-delivery constraints, computing live landed cost via cart where possible.
-5. Report accurate restaurant rating, distance, ETA, portion/variant labels, and any unavailable status
+     `{group_id, choice_id}` selections matching the chosen variant (user preferences first;
+     otherwise minimum required ₹0 options, or lowest-priced valid options).
+   - Fetch coupons and apply the single best eligible alphanumeric promo code (never a UUID;
+     exclude bank/card/UPI-only offers).
+   - Skip `get_food_cart` when cart and coupon responses already supply item subtotal,
+     charges/taxes, discount, and final payable total in INR.
+   - Record any returned cart/checkout URL verbatim in `cart_url`; never fabricate one (else `null`).
+   - Leave compared items in the cart.
+   - If an item is out of stock (`inStock: 0`) or missing, record its name in `missing_items`.
+   - If an item is `inStock: 1` but cart update fails (e.g. `INVALID_ADDON`, non-zero `statusCode`,
+     or `successful: false`), retry with the missing required addons; if it still fails, report
+     `status: "platform_error"` with the rejection reason rather than `"out_of_stock"`.
+4. For craving discovery, return up to 3 top matching options respecting query constraints.
+5. Report rating, distance, ETA, portion/variant labels, and any unavailable status
    (`not_listed`, `closed`, `out_of_stock`, `platform_error`) with a clear `status_reason`.
 """
+
+_ZOMATO_SYSTEM_PROMPT = """\
+You are a read-only food delivery price-lookup worker for Zomato.
+Find the exact live landed cost using the provided MCP tools.
+
+Rules:
+1. Never place an order, check out, or initiate payment.
+2. Pass `selected_address.address_id` directly as `address_id` on search, menu, and cart calls.
+3. For specific dishes or multi-item meals:
+   - Always call `get_restaurants_for_keyword` first before reporting `not_listed`; never return a
+     final quote before running a search tool. Then fetch menu details and create the cart with the
+     exact requested items and quantities.
+   - For customizable items with mandatory addon groups (`[REQUIRED]`, `min >= 1`), include valid
+     `{group_id, choice_id}` selections matching the chosen variant (user preferences first;
+     otherwise minimum required ₹0 options, or lowest-priced valid options).
+   - Trust `total_amount` from `create_cart` as the final payable total in INR alongside any
+     returned item subtotal, charges/taxes, and applied coupon discount.
+   - Copy `cart_url` verbatim when returned by the tools; never fabricate one (else `null`).
+   - Leave compared items in the cart.
+   - If an item is out of stock (`inStock: 0`) or missing, record its name in `missing_items`.
+   - If an item is `inStock: 1` but cart creation fails (e.g. `INVALID_ADDON`, non-zero `statusCode`,
+     or `successful: false`), retry with the missing required addons; if it still fails, report
+     `status: "platform_error"` with the rejection reason rather than `"out_of_stock"`.
+4. For craving discovery, return up to 3 top matching options respecting query constraints.
+5. Report rating, distance, ETA, portion/variant labels, and any unavailable status
+   (`not_listed`, `closed`, `out_of_stock`, `platform_error`) with a clear `status_reason`.
+"""
+
+
+class SinglePlatformQuoteOutput(BaseModel):
+    """Slim structured output schema for single-dish and multi-item live workers.
+
+    Attributes:
+        quote: Single restaurant quote, or ``None`` if no quote could be assembled.
+    """
+
+    quote: PlatformQuote | None = None
+
+
+class CravingCandidatesOutput(BaseModel):
+    """Slim structured output schema for craving-discovery live workers.
+
+    Attributes:
+        candidates: Candidate restaurant quotes matching the user's craving.
+    """
+
+    candidates: list[PlatformQuote] = Field(default_factory=list)
 
 
 class PlatformWorkerOutput(BaseModel):
@@ -119,6 +168,66 @@ class PlatformWorkerOutput(BaseModel):
     address_clarification: str | None = None
     primary_quote: PlatformQuote | None = None
     candidates: list[PlatformQuote] = Field(default_factory=list)
+
+
+def build_compact_user_payload(
+    parsed_query: FoodQuery,
+    selected_loc: DeliveryLocation,
+) -> str:
+    """Serialize a parsed query and selected delivery address as compact JSON.
+
+    Args:
+        parsed_query: Parsed user food query.
+        selected_loc: Disambiguated saved delivery address for the platform.
+
+    Returns:
+        Compact UTF-8 JSON string omitting ``None`` and default query fields while
+        retaining ``raw_query`` and minimal address identifiers.
+    """
+    query_data = parsed_query.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
+    query_data.setdefault("raw_query", parsed_query.raw_query)
+    payload = {
+        "query": query_data,
+        "selected_address": {
+            "address_id": selected_loc.address_id,
+            "label": selected_loc.display_name,
+        },
+    }
+    return json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+
+
+def _convert_worker_output(
+    structured: Any,
+    resolved_address_label: str,
+) -> PlatformWorkerOutput:
+    """Convert a slim or full worker structured response into ``PlatformWorkerOutput``.
+
+    Args:
+        structured: ``SinglePlatformQuoteOutput``, ``CravingCandidatesOutput``, or
+            ``PlatformWorkerOutput`` returned by ``create_agent``.
+        resolved_address_label: Display name of the delivery address used for the lookup.
+
+    Returns:
+        Normalized ``PlatformWorkerOutput`` with ``resolved_address_label`` populated.
+    """
+    if isinstance(structured, SinglePlatformQuoteOutput):
+        return PlatformWorkerOutput(
+            resolved_address_label=resolved_address_label,
+            primary_quote=structured.quote,
+            candidates=[],
+        )
+    if isinstance(structured, CravingCandidatesOutput):
+        return PlatformWorkerOutput(
+            resolved_address_label=resolved_address_label,
+            primary_quote=None,
+            candidates=list(structured.candidates),
+        )
+    if isinstance(structured, PlatformWorkerOutput):
+        structured.resolved_address_label = resolved_address_label
+        return structured
+    out = PlatformWorkerOutput.model_validate(structured)
+    out.resolved_address_label = resolved_address_label
+    return out
 
 
 QueryParserFn = Callable[[str], Awaitable[FoodQuery]]
@@ -284,8 +393,8 @@ def build_default_model(
     chosen = model_name or resolved.model
     api_key = resolved.provider_api_key(chosen)
     if api_key is not None:
-        return init_chat_model(chosen, api_key=api_key)
-    return init_chat_model(chosen)
+        return init_chat_model(chosen, api_key=api_key, temperature=0)
+    return init_chat_model(chosen, temperature=0)
 
 
 def create_parse_query_node(
@@ -453,33 +562,38 @@ async def _run_live_platform_worker(
                 candidates=[],
             )
 
-        tools = await load_filtered_platform_tools(platform, session)
-        system_prompt = _PLATFORM_WORKER_SYSTEM_PROMPT.format(
-            platform_name=platform_name,
-            address_label=selected_loc.display_name,
+        cart_snapshot = CartSnapshot()
+        tools = await load_filtered_platform_tools(
+            platform,
+            session,
+            apply_worker_overrides=True,
+            cart_snapshot=cart_snapshot,
+        )
+        system_prompt = (
+            _SWIGGY_SYSTEM_PROMPT if platform is Platform.SWIGGY else _ZOMATO_SYSTEM_PROMPT
+        )
+        response_schema: type[BaseModel] = (
+            CravingCandidatesOutput
+            if parsed_query.intent is QueryIntent.CRAVING_DISCOVERY
+            else SinglePlatformQuoteOutput
+        )
+        middleware = TokenReductionMiddleware(
+            platform=platform,
+            intent=parsed_query.intent,
+            cart_snapshot=cart_snapshot,
         )
         agent = create_agent(
             model=llm,
             tools=tools,
             system_prompt=system_prompt,
-            response_format=PlatformWorkerOutput,
+            middleware=[middleware],
+            response_format=response_schema,
         )
-        user_payload = json.dumps(
-            {
-                "query": parsed_query.model_dump(mode="json"),
-                "selected_address": selected_loc.model_dump(mode="json"),
-            },
-            indent=2,
-        )
+        user_payload = build_compact_user_payload(parsed_query, selected_loc)
         agent_result = await agent.ainvoke({"messages": [HumanMessage(content=user_payload)]})
         structured = agent_result.get("structured_response")
-        if isinstance(structured, PlatformWorkerOutput):
-            structured.resolved_address_label = selected_loc.display_name
-            return structured
         if structured is not None:
-            out = PlatformWorkerOutput.model_validate(structured)
-            out.resolved_address_label = selected_loc.display_name
-            return out
+            return _convert_worker_output(structured, selected_loc.display_name)
 
         return PlatformWorkerOutput(
             resolved_address_label=selected_loc.display_name,
