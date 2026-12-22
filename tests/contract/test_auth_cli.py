@@ -29,6 +29,15 @@ def test_render_oauth_link_prints_clickable_and_raw_url() -> None:
     assert url in output
 
 
+def test_render_oauth_link_requires_console() -> None:
+    import inspect
+
+    with pytest.raises(TypeError):
+        inspect.signature(render_oauth_link).bind(
+            Platform.SWIGGY, "https://mcp.swiggy.com/auth/authorize"
+        )
+
+
 def test_auth_status_offline_not_configured_returns_exit_1_and_json(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

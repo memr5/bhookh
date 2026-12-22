@@ -13,7 +13,6 @@ from mcp.client.auth import TokenStorage
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 
 from bhookh.auth.models import Platform, StoredPlatformAuth, TokenStoreFile
-from bhookh.config import get_settings
 
 DIR_MODE = 0o700
 FILE_MODE = 0o600
@@ -32,7 +31,7 @@ class FileTokenStorage(TokenStorage):
         self,
         platform: Platform,
         server_url: str,
-        tokens_path: Path | None = None,
+        tokens_path: Path,
         redirect_uri_used: str | None = None,
     ) -> None:
         """Initialize token storage for a single platform.
@@ -40,12 +39,12 @@ class FileTokenStorage(TokenStorage):
         Args:
             platform: Target platform scoped by this storage adapter.
             server_url: MCP server URL associated with the platform.
-            tokens_path: Optional override path for ``tokens.json``.
+            tokens_path: Path to ``tokens.json``.
             redirect_uri_used: Optional redirect URI recorded during login.
         """
         self._platform = platform
         self._server_url = server_url
-        self._tokens_path = (tokens_path or get_settings().tokens_path).expanduser().resolve()
+        self._tokens_path = tokens_path.expanduser().resolve()
         self._redirect_uri_used = redirect_uri_used
 
     @property

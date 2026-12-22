@@ -11,11 +11,14 @@ from pydantic import ValidationError
 from bhookh.mcp.overrides import (
     PlatformToolOverrides,
     ToolOverridesConfig,
+    _load_default_tool_overrides,
+    _read_overrides_file,
     load_tool_overrides,
 )
 
 
 def test_load_tool_overrides_loads_and_caches_packaged_default() -> None:
+    _load_default_tool_overrides.cache_clear()
     first = load_tool_overrides()
     second = load_tool_overrides()
 
@@ -50,8 +53,8 @@ def test_load_tool_overrides_explicit_path_bypasses_cache(tmp_path: Path) -> Non
         encoding="utf-8",
     )
 
-    loaded = load_tool_overrides(path)
-    loaded_again = load_tool_overrides(path)
+    loaded = _read_overrides_file(path)
+    loaded_again = _read_overrides_file(path)
 
     assert loaded is not loaded_again
     assert loaded.swiggy.excluded_tools == ("get_addresses",)
@@ -74,7 +77,7 @@ def test_load_tool_overrides_rejects_extra_top_level_key(tmp_path: Path) -> None
     )
 
     with pytest.raises(ValidationError):
-        load_tool_overrides(path)
+        _read_overrides_file(path)
 
 
 def test_load_tool_overrides_rejects_extra_platform_key_like_input_schema(tmp_path: Path) -> None:
@@ -94,7 +97,7 @@ def test_load_tool_overrides_rejects_extra_platform_key_like_input_schema(tmp_pa
     )
 
     with pytest.raises(ValidationError):
-        load_tool_overrides(path)
+        _read_overrides_file(path)
 
 
 @pytest.mark.parametrize(
@@ -113,12 +116,12 @@ def test_load_tool_overrides_rejects_blank_keys_or_values(
     path.write_text(json.dumps(payload), encoding="utf-8")
 
     with pytest.raises(ValidationError):
-        load_tool_overrides(path)
+        _read_overrides_file(path)
 
 
 def test_load_tool_overrides_missing_file_raises(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
-        load_tool_overrides(tmp_path / "does_not_exist.json")
+        _read_overrides_file(tmp_path / "does_not_exist.json")
 
 
 def test_load_tool_overrides_invalid_json_raises_value_error(tmp_path: Path) -> None:
@@ -126,4 +129,4 @@ def test_load_tool_overrides_invalid_json_raises_value_error(tmp_path: Path) -> 
     path.write_text("{not valid json", encoding="utf-8")
 
     with pytest.raises(json.JSONDecodeError):
-        load_tool_overrides(path)
+        _read_overrides_file(path)

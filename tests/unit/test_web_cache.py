@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime
 
+import pytest
+
 from bhookh.auth.models import AuthStatus, DeliveryLocation, Platform, PlatformAuthReport
 from bhookh.web.cache import SessionStatusCache
 
@@ -17,9 +19,9 @@ class _FakeAuthService:
 
     async def status(
         self,
-        platforms: list[Platform] | None = None,
+        platforms: list[Platform],
         *,
-        offline: bool = False,
+        offline: bool,
     ) -> list[PlatformAuthReport]:
         del platforms, offline
         self.calls += 1
@@ -166,3 +168,10 @@ async def test_zero_authenticated_platforms_sets_any_connected_false() -> None:
     assert status.any_connected is False
     assert status.platforms[0].login_command == "bhookh auth login swiggy"
     assert status.platforms[1].login_command == "bhookh auth login zomato"
+
+
+def test_session_status_cache_requires_auth_service() -> None:
+    import inspect
+
+    with pytest.raises(TypeError):
+        inspect.signature(SessionStatusCache).bind()

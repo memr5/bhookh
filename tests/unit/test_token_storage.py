@@ -77,3 +77,13 @@ async def test_token_storage_round_trip_and_permissions(tmp_path: Path) -> None:
     # __repr__ never leaks tokens
     assert "secret-swiggy-access" not in repr(swiggy_store)
     assert "secret-zomato-access" not in repr(zomato_store)
+
+
+def test_token_storage_requires_tokens_path() -> None:
+    import inspect
+
+    with pytest.raises(TypeError):
+        inspect.signature(FileTokenStorage).bind(
+            platform=Platform.SWIGGY,
+            server_url="https://mcp.swiggy.com/food",
+        )

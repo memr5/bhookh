@@ -269,7 +269,7 @@ def test_chat_cli_address_subcommands_and_per_platform_flags(
     ]
 
     monkeypatch.setattr("bhookh.cli.compare_cmd._execute_comparison", _fake_exec)
-    monkeypatch.setattr("bhookh.cli.compare_cmd.AuthService", lambda: fake_auth)
+    monkeypatch.setattr("bhookh.cli.compare_cmd.AuthService", lambda *, settings: fake_auth)
 
     script = "\n".join(
         [
@@ -694,3 +694,12 @@ def test_compare_cli_omits_zero_adjustment_rows_for_clean_bill() -> None:
     assert "Discount / Waiver" not in rendered
     assert "Rounding" not in rendered
     assert "Unexplained Adj." not in rendered
+
+
+def test_render_comparison_result_requires_console() -> None:
+    import inspect
+
+    from bhookh.cli.render import render_comparison_result
+
+    with pytest.raises(TypeError):
+        inspect.signature(render_comparison_result).bind(_sample_result())

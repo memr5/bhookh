@@ -20,7 +20,6 @@ from bhookh.mcp.client import (
     load_filtered_platform_tools,
     make_swiggy_interceptor,
     sanitize_tool_json_schema,
-    swiggy_structured_content_interceptor,
 )
 from bhookh.mcp.overrides import PlatformToolOverrides, ToolOverridesConfig
 from bhookh.mcp.policy import is_tool_allowed
@@ -222,7 +221,7 @@ async def test_load_filtered_platform_tools_filters_and_sanitizes() -> None:
         "bhookh.mcp.client.load_mcp_tools",
         new=AsyncMock(return_value=[search_menu_tool, blocked_order_tool]),
     ):
-        tools = await load_filtered_platform_tools(Platform.SWIGGY, mock_session)
+        tools = await load_filtered_platform_tools(Platform.SWIGGY, mock_session, CartSnapshot())
 
     assert [t.name for t in tools] == ["search_menu"]
     assert isinstance(tools[0].args_schema, dict)
@@ -338,7 +337,8 @@ async def test_swiggy_interceptor_appends_search_menu_addon_constraints() -> Non
     async def _handler(_req: MCPToolCallRequest) -> CallToolResult:
         return raw_result
 
-    out = await swiggy_structured_content_interceptor(request, _handler)
+    interceptor = make_swiggy_interceptor(CartSnapshot())
+    out = await interceptor(request, _handler)
     assert isinstance(out, CallToolResult)
     assert out.isError is False
     assert out.structuredContent == raw_result.structuredContent
@@ -375,7 +375,8 @@ async def test_swiggy_interceptor_converts_hidden_cart_failure_to_error() -> Non
     async def _handler(_req: MCPToolCallRequest) -> CallToolResult:
         return raw_result
 
-    out = await swiggy_structured_content_interceptor(request, _handler)
+    interceptor = make_swiggy_interceptor(CartSnapshot())
+    out = await interceptor(request, _handler)
     assert isinstance(out, CallToolResult)
     assert out.isError is True
     assert out.structuredContent == raw_result.structuredContent
@@ -393,16 +394,14 @@ async def test_swiggy_interceptor_converts_hidden_cart_failure_to_error() -> Non
 
 @pytest.mark.asyncio
 async def test_swiggy_interceptor_passes_through_cart_success_and_other_tools() -> None:
+    interceptor = make_swiggy_interceptor(CartSnapshot())
     ok_cart = CallToolResult(
         content=[TextContent(type="text", text="Cart updated.\nItems (1): B.m.t Sandwich")],
         structuredContent={"statusCode": 0, "statusMessage": "CART_UPDATED_SUCCESSFULLY"},
         isError=False,
     )
     req_cart = MCPToolCallRequest(name="update_food_cart", args={}, server_name="swiggy")
-    assert (
-        await swiggy_structured_content_interceptor(req_cart, AsyncMock(return_value=ok_cart))
-        is ok_cart
-    )
+    assert await interceptor(req_cart, AsyncMock(return_value=ok_cart)) is ok_cart
 
     other = CallToolResult(
         content=[TextContent(type="text", text="ok")],
@@ -410,20 +409,14 @@ async def test_swiggy_interceptor_passes_through_cart_success_and_other_tools() 
         isError=False,
     )
     req_other = MCPToolCallRequest(name="search_restaurants", args={}, server_name="swiggy")
-    assert (
-        await swiggy_structured_content_interceptor(req_other, AsyncMock(return_value=other))
-        is other
-    )
+    assert await interceptor(req_other, AsyncMock(return_value=other)) is other
 
     already_err = CallToolResult(
         content=[TextContent(type="text", text="boom")],
         structuredContent={"statusCode": 1},
         isError=True,
     )
-    assert (
-        await swiggy_structured_content_interceptor(req_cart, AsyncMock(return_value=already_err))
-        is already_err
-    )
+    assert await interceptor(req_cart, AsyncMock(return_value=already_err)) is already_err
 
 
 @pytest.mark.asyncio
@@ -431,12 +424,13 @@ async def test_load_filtered_platform_tools_registers_interceptor_only_for_swigg
     mock_session = MagicMock()
     mock_load = AsyncMock(return_value=[])
     with patch("bhookh.mcp.client.load_mcp_tools", new=mock_load):
-        await load_filtered_platform_tools(Platform.SWIGGY, mock_session)
-        await load_filtered_platform_tools(Platform.ZOMATO, mock_session)
+        await load_filtered_platform_tools(Platform.SWIGGY, mock_session, CartSnapshot())
+        await load_filtered_platform_tools(Platform.ZOMATO, mock_session, CartSnapshot())
 
     swiggy_kwargs = mock_load.call_args_list[0].kwargs
     zomato_kwargs = mock_load.call_args_list[1].kwargs
-    assert swiggy_kwargs["tool_interceptors"] == [swiggy_structured_content_interceptor]
+    assert len(swiggy_kwargs["tool_interceptors"]) == 1
+    assert callable(swiggy_kwargs["tool_interceptors"][0])
     assert zomato_kwargs.get("tool_interceptors") is None
 
 
@@ -492,7 +486,7 @@ async def test_load_filtered_platform_tools_applies_swiggy_worker_overrides() ->
         tools = await load_filtered_platform_tools(
             Platform.SWIGGY,
             mock_session,
-            apply_worker_overrides=True,
+            CartSnapshot(),
         )
 
     by_name = {t.name: t for t in tools}
@@ -547,12 +541,14 @@ async def test_load_filtered_platform_tools_applies_zomato_worker_overrides_and_
     )
 
     mock_session = MagicMock()
-    with patch("bhookh.mcp.client.load_mcp_tools", new=AsyncMock(return_value=raw_tools)):
+    with (
+        patch("bhookh.mcp.client.load_mcp_tools", new=AsyncMock(return_value=raw_tools)),
+        patch("bhookh.mcp.client.load_tool_overrides", return_value=custom_overrides),
+    ):
         tools = await load_filtered_platform_tools(
             Platform.ZOMATO,
             mock_session,
-            apply_worker_overrides=True,
-            overrides=custom_overrides,
+            CartSnapshot(),
         )
 
     by_name = {t.name: t for t in tools}
@@ -562,7 +558,7 @@ async def test_load_filtered_platform_tools_applies_zomato_worker_overrides_and_
 
 
 @pytest.mark.asyncio
-async def test_load_filtered_platform_tools_default_leaves_worker_overrides_off() -> None:
+async def test_load_filtered_platform_tools_always_applies_default_worker_overrides() -> None:
     async def _noop(**kwargs: Any) -> str:
         return str(kwargs)
 
@@ -577,10 +573,9 @@ async def test_load_filtered_platform_tools_default_leaves_worker_overrides_off(
 
     mock_session = MagicMock()
     with patch("bhookh.mcp.client.load_mcp_tools", new=AsyncMock(return_value=raw_tools)):
-        tools = await load_filtered_platform_tools(Platform.SWIGGY, mock_session)
+        tools = await load_filtered_platform_tools(Platform.SWIGGY, mock_session, CartSnapshot())
 
-    assert [t.name for t in tools] == ["get_addresses"]
-    assert tools[0].description == "Original description"
+    assert tools == []
 
 
 def test_cart_snapshot_defaults() -> None:
@@ -593,7 +588,7 @@ def test_cart_snapshot_defaults() -> None:
 
 @pytest.mark.asyncio
 async def test_swiggy_interceptor_strips_coupon_uuid_and_passes_through_without_uuid() -> None:
-    interceptor = make_swiggy_interceptor()
+    interceptor = make_swiggy_interceptor(CartSnapshot())
     req = MCPToolCallRequest(name="fetch_food_coupons", args={}, server_name="swiggy")
 
     with_uuid = CallToolResult(
@@ -733,13 +728,13 @@ async def test_load_filtered_platform_tools_binds_cart_snapshot_for_swiggy() -> 
     mock_session = MagicMock()
     mock_load = AsyncMock(return_value=[])
     with patch("bhookh.mcp.client.load_mcp_tools", new=mock_load):
-        await load_filtered_platform_tools(Platform.SWIGGY, mock_session, cart_snapshot=snapshot)
-        await load_filtered_platform_tools(Platform.ZOMATO, mock_session, cart_snapshot=snapshot)
+        await load_filtered_platform_tools(Platform.SWIGGY, mock_session, snapshot)
+        await load_filtered_platform_tools(Platform.ZOMATO, mock_session, snapshot)
 
     swiggy_interceptors = mock_load.call_args_list[0].kwargs["tool_interceptors"]
     zomato_interceptors = mock_load.call_args_list[1].kwargs.get("tool_interceptors")
     assert len(swiggy_interceptors) == 1
-    assert swiggy_interceptors[0] is not swiggy_structured_content_interceptor
+    assert callable(swiggy_interceptors[0])
     assert zomato_interceptors is None
 
 

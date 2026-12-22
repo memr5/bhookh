@@ -11,22 +11,24 @@ from rich.console import Console
 from rich.text import Text
 
 from bhookh.agent.graph import run_comparison
+from bhookh.auth.models import Platform
 from bhookh.auth.service import AuthService
 from bhookh.cli.render import (
     render_auth_reports,
     render_comparison_result,
     render_saved_addresses,
 )
+from bhookh.config import get_settings
 from bhookh.models.comparison import ComparisonResult
 
 
 async def _execute_comparison(
     query: str,
     *,
-    swiggy_address_id: str | None = None,
-    zomato_address_id: str | None = None,
-    address: str | None = None,
-    model: str | None = None,
+    swiggy_address_id: str | None,
+    zomato_address_id: str | None,
+    address: str | None,
+    model: str | None,
 ) -> ComparisonResult:
     """Invoke the LangGraph comparator workflow for a single query.
 
@@ -40,12 +42,15 @@ async def _execute_comparison(
     Returns:
         Structured ``ComparisonResult``.
     """
+    settings = get_settings()
+    model_name = model or settings.model
     return await run_comparison(
         query,
         swiggy_address_id=swiggy_address_id,
         zomato_address_id=zomato_address_id,
         address_hint_override=address,
-        model_name=model,
+        model_name=model_name,
+        settings=settings,
     )
 
 
@@ -202,6 +207,7 @@ def chat_command(
         model: Optional LLM model override.
     """
     console = Console()
+    settings = get_settings()
     current_swiggy = swiggy_address.strip() if swiggy_address and swiggy_address.strip() else None
     current_zomato = zomato_address.strip() if zomato_address and zomato_address.strip() else None
     current_hint = address.strip() if address and address.strip() else None
@@ -228,8 +234,17 @@ def chat_command(
             console.print("Goodbye!")
             break
         if raw.lower() == "/auth":
-            reports = asyncio.run(AuthService().status(offline=False))
-            render_auth_reports(reports, console=console)
+            reports = asyncio.run(
+                AuthService(settings=settings).status(
+                    platforms=[Platform.SWIGGY, Platform.ZOMATO],
+                    offline=False,
+                )
+            )
+            render_auth_reports(
+                reports,
+                console=console,
+                title="bhookh Platform Authentication Status",
+            )
             continue
         if raw.lower() == "/address" or raw.lower().startswith("/address "):
             parts = raw.split(maxsplit=2)
@@ -240,7 +255,12 @@ def chat_command(
                     f"Shared hint: [bold]{current_hint or 'none'}[/bold]"
                 )
                 try:
-                    reports = asyncio.run(AuthService().status(offline=False))
+                    reports = asyncio.run(
+                        AuthService(settings=settings).status(
+                            platforms=[Platform.SWIGGY, Platform.ZOMATO],
+                            offline=False,
+                        )
+                    )
                     render_saved_addresses(reports, console=console)
                 # Keep the interactive REPL alive if address fetching fails unexpectedly.
                 except Exception as exc:

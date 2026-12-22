@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import re
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from typing import Any
 
 from bhookh.agent.graph import build_comparator_graph
 from bhookh.auth.models import Platform
+from bhookh.config import BhookhSettings
 from bhookh.models.comparison import ComparisonResult, PlatformQuote
 from bhookh.web.models import CompareProgressEvent, CompareRequest, ProgressStage
-
-GraphBuilderFn = Callable[[], Any]
 
 _BEARER_TOKEN_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._\-~+/=]+", re.IGNORECASE)
 _API_KEY_RE = re.compile(r"\b(AIza[0-9A-Za-z\-_]{12,}|sk-[0-9A-Za-z\-_]{12,})\b")
@@ -118,15 +117,15 @@ def _event_for_node_update(
 async def stream_comparison(
     request: CompareRequest,
     *,
-    graph_builder: GraphBuilderFn | None = None,
-    model_name: str | None = None,
+    model_name: str,
+    settings: BhookhSettings,
 ) -> AsyncIterator[CompareProgressEvent]:
     """Run the comparator workflow and yield SSE progress, result, or error events.
 
     Args:
         request: Validated comparison request.
-        graph_builder: Optional zero-arg callable returning a compiled LangGraph runnable.
-        model_name: Optional LLM model override when using the default graph builder.
+        model_name: LLM model identifier forwarded to the graph builder.
+        settings: Application settings forwarded to the graph builder.
 
     Yields:
         Ordered ``CompareProgressEvent`` instances ending in ``result`` or ``error``.
@@ -138,11 +137,10 @@ async def stream_comparison(
         "zomato_address_id": request.addresses.zomato,
         "address_hint_override": request.address_hint,
     }
-    builder = graph_builder or (lambda: build_comparator_graph(model_name=model_name))
 
     final_result: ComparisonResult | None = None
     try:
-        graph = builder()
+        graph = build_comparator_graph(model_name=model_name, settings=settings)
         async for chunk in graph.astream(initial_state, stream_mode="updates"):
             if not isinstance(chunk, dict):
                 continue

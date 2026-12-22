@@ -12,6 +12,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from bhookh.auth.models import AuthStatus, DeliveryLocation, Platform, PlatformAuthReport
+from bhookh.config import BhookhSettings
 from bhookh.models.comparison import (
     ComparisonResult,
     CouponApplied,
@@ -35,9 +36,9 @@ class _FakeAuthService:
 
     async def status(
         self,
-        platforms: list[Platform] | None = None,
+        platforms: list[Platform],
         *,
-        offline: bool = False,
+        offline: bool,
     ) -> list[PlatformAuthReport]:
         del platforms, offline
         self.calls += 1
@@ -161,7 +162,8 @@ def _make_quote(
 
 
 def test_health_endpoint_returns_ok_with_no_store() -> None:
-    app = create_web_app()
+    settings = BhookhSettings()
+    app = create_web_app(settings=settings, model_name=settings.model)
     client = TestClient(app)
     resp = client.get("/api/health")
     assert resp.status_code == 200
@@ -169,7 +171,10 @@ def test_health_endpoint_returns_ok_with_no_store() -> None:
     assert resp.headers["cache-control"] == "no-store"
 
 
-def test_compare_happy_path_streams_sse_with_exact_decimal_strings() -> None:
+def test_compare_happy_path_streams_sse_with_exact_decimal_strings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = BhookhSettings()
     parsed = FoodQuery(
         raw_query="Chicken Biryani from Meghana Foods",
         intent=QueryIntent.SPECIFIC_DISH,
@@ -228,7 +233,11 @@ def test_compare_happy_path_streams_sse_with_exact_decimal_strings() -> None:
             {"synthesize": {"result": result}},
         ]
     )
-    app = create_web_app(graph_builder=lambda: fake_graph)
+    monkeypatch.setattr(
+        "bhookh.web.streaming.build_comparator_graph",
+        lambda *, model_name, settings: fake_graph,
+    )
+    app = create_web_app(settings=settings, model_name=settings.model)
     client = TestClient(app)
 
     resp = client.post(
@@ -274,7 +283,10 @@ def test_compare_happy_path_streams_sse_with_exact_decimal_strings() -> None:
     assert "GOOGLE_API_KEY" not in resp.text
 
 
-def test_compare_ambiguous_address_hint_returns_structured_candidates() -> None:
+def test_compare_ambiguous_address_hint_returns_structured_candidates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = BhookhSettings()
     parsed = FoodQuery(raw_query="Chicken Biryani", intent=QueryIntent.SPECIFIC_DISH)
     cand_a = DeliveryLocation(
         platform=Platform.SWIGGY,
@@ -302,7 +314,11 @@ def test_compare_ambiguous_address_hint_returns_structured_candidates() -> None:
             {"synthesize": {"result": result}},
         ]
     )
-    app = create_web_app(graph_builder=lambda: fake_graph)
+    monkeypatch.setattr(
+        "bhookh.web.streaming.build_comparator_graph",
+        lambda *, model_name, settings: fake_graph,
+    )
+    app = create_web_app(settings=settings, model_name=settings.model)
     client = TestClient(app)
 
     resp = client.post(
@@ -337,7 +353,8 @@ def test_compare_ambiguous_address_hint_returns_structured_candidates() -> None:
     ],
 )
 def test_compare_validation_errors_return_422(payload: dict[str, Any]) -> None:
-    app = create_web_app()
+    settings = BhookhSettings()
+    app = create_web_app(settings=settings, model_name=settings.model)
     client = TestClient(app)
     resp = client.post("/api/compare", json=payload)
     assert resp.status_code == 422
@@ -345,7 +362,8 @@ def test_compare_validation_errors_return_422(payload: dict[str, Any]) -> None:
 
 
 def test_compare_invalid_json_returns_422() -> None:
-    app = create_web_app()
+    settings = BhookhSettings()
+    app = create_web_app(settings=settings, model_name=settings.model)
     client = TestClient(app)
     resp = client.post(
         "/api/compare",
@@ -361,7 +379,10 @@ def test_compare_invalid_json_returns_422() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_compare_order_attempt_short_circuits_with_read_only_refusal() -> None:
+def test_compare_order_attempt_short_circuits_with_read_only_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = BhookhSettings()
     parsed = FoodQuery(raw_query="Place order for Masala Dosa", intent=QueryIntent.ORDER_ATTEMPT)
     result = ComparisonResult(
         query=parsed,
@@ -373,7 +394,11 @@ def test_compare_order_attempt_short_circuits_with_read_only_refusal() -> None:
             {"synthesize": {"result": result}},
         ]
     )
-    app = create_web_app(graph_builder=lambda: fake_graph)
+    monkeypatch.setattr(
+        "bhookh.web.streaming.build_comparator_graph",
+        lambda *, model_name, settings: fake_graph,
+    )
+    app = create_web_app(settings=settings, model_name=settings.model)
     client = TestClient(app)
 
     resp = client.post("/api/compare", json={"query": "Place order for Masala Dosa"})
@@ -382,7 +407,10 @@ def test_compare_order_attempt_short_circuits_with_read_only_refusal() -> None:
     assert events[-1][1]["result"]["read_only_refusal"] == result.read_only_refusal
 
 
-def test_compare_clarification_preserves_prior_context() -> None:
+def test_compare_clarification_preserves_prior_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = BhookhSettings()
     parsed = FoodQuery(raw_query="From Meghana Chicken", intent=QueryIntent.SPECIFIC_DISH)
     result = ComparisonResult(
         query=parsed,
@@ -395,7 +423,11 @@ def test_compare_clarification_preserves_prior_context() -> None:
             {"synthesize": {"result": result}},
         ]
     )
-    app = create_web_app(graph_builder=lambda: fake_graph)
+    monkeypatch.setattr(
+        "bhookh.web.streaming.build_comparator_graph",
+        lambda *, model_name, settings: fake_graph,
+    )
+    app = create_web_app(settings=settings, model_name=settings.model)
     client = TestClient(app)
 
     resp = client.post(
@@ -410,7 +442,10 @@ def test_compare_clarification_preserves_prior_context() -> None:
     assert "Half or Full" in events[-1][1]["result"]["clarification_question"]
 
 
-def test_compare_partial_availability_variant_mismatch_missing_items_and_tie() -> None:
+def test_compare_partial_availability_variant_mismatch_missing_items_and_tie(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = BhookhSettings()
     parsed = FoodQuery(raw_query="Biryani", intent=QueryIntent.SPECIFIC_DISH)
     swiggy_avail = _make_quote(Platform.SWIGGY, final_total="350.00", variant="Half")
     zomato_auth = _make_quote(
@@ -462,7 +497,11 @@ def test_compare_partial_availability_variant_mismatch_missing_items_and_tie() -
             {"synthesize": {"result": result}},
         ]
     )
-    app = create_web_app(graph_builder=lambda: fake_graph)
+    monkeypatch.setattr(
+        "bhookh.web.streaming.build_comparator_graph",
+        lambda *, model_name, settings: fake_graph,
+    )
+    app = create_web_app(settings=settings, model_name=settings.model)
     client = TestClient(app)
 
     resp = client.post("/api/compare", json={"query": "Biryani"})
@@ -477,12 +516,19 @@ def test_compare_partial_availability_variant_mismatch_missing_items_and_tie() -
     assert payload["comparisons"][2]["savings_inr"] == "0.00"
 
 
-def test_compare_runtime_error_emits_sanitized_error_event() -> None:
+def test_compare_runtime_error_emits_sanitized_error_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = BhookhSettings()
     fake_graph = _FakeGraph(
         [],
         error=RuntimeError("Boom with Bearer super-secret-oauth-token"),
     )
-    app = create_web_app(graph_builder=lambda: fake_graph)
+    monkeypatch.setattr(
+        "bhookh.web.streaming.build_comparator_graph",
+        lambda *, model_name, settings: fake_graph,
+    )
+    app = create_web_app(settings=settings, model_name=settings.model)
     client = TestClient(app)
 
     resp = client.post("/api/compare", json={"query": "Biryani"})
@@ -499,7 +545,10 @@ def test_compare_runtime_error_emits_sanitized_error_event() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_status_lazy_loads_caches_and_refreshes_with_partial_warning() -> None:
+def test_status_lazy_loads_caches_and_refreshes_with_partial_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = BhookhSettings()
     loc = DeliveryLocation(
         platform=Platform.SWIGGY,
         address_id="addr-1",
@@ -538,7 +587,11 @@ def test_status_lazy_loads_caches_and_refreshes_with_partial_warning() -> None:
             ],
         ]
     )
-    app = create_web_app(auth_service=fake_auth)
+    monkeypatch.setattr(
+        "bhookh.web.app.AuthService",
+        lambda *, settings: fake_auth,
+    )
+    app = create_web_app(settings=settings, model_name=settings.model)
     client = TestClient(app)
 
     first = client.get("/api/status")
@@ -569,7 +622,10 @@ def test_status_lazy_loads_caches_and_refreshes_with_partial_warning() -> None:
     assert "429" in ref_json["refresh_warning"]
 
 
-def test_status_zero_authenticated_platforms() -> None:
+def test_status_zero_authenticated_platforms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = BhookhSettings()
     fake_auth = _FakeAuthService(
         [
             [
@@ -578,7 +634,11 @@ def test_status_zero_authenticated_platforms() -> None:
             ]
         ]
     )
-    app = create_web_app(auth_service=fake_auth)
+    monkeypatch.setattr(
+        "bhookh.web.app.AuthService",
+        lambda *, settings: fake_auth,
+    )
+    app = create_web_app(settings=settings, model_name=settings.model)
     client = TestClient(app)
 
     resp = client.get("/api/status")
@@ -595,7 +655,8 @@ def test_status_zero_authenticated_platforms() -> None:
 
 
 def test_static_pwa_routes_headers_manifest_and_sw_rules() -> None:
-    app = create_web_app()
+    settings = BhookhSettings()
+    app = create_web_app(settings=settings, model_name=settings.model)
     client = TestClient(app)
 
     expected_routes = [
@@ -647,7 +708,9 @@ def test_static_pwa_routes_headers_manifest_and_sw_rules() -> None:
 def test_compare_sse_preserves_https_cart_urls_and_nulls_non_https(
     raw_swiggy_url: str,
     expected_swiggy_url: str | None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    settings = BhookhSettings()
     zomato_url = "https://www.zomato.com/cart"
     parsed = FoodQuery(
         raw_query="Chicken Biryani from Meghana Foods",
@@ -678,7 +741,11 @@ def test_compare_sse_preserves_https_cart_urls_and_nulls_non_https(
             {"synthesize": {"result": result}},
         ]
     )
-    app = create_web_app(graph_builder=lambda: fake_graph)
+    monkeypatch.setattr(
+        "bhookh.web.streaming.build_comparator_graph",
+        lambda *, model_name, settings: fake_graph,
+    )
+    app = create_web_app(settings=settings, model_name=settings.model)
     client = TestClient(app)
 
     resp = client.post("/api/compare", json={"query": "Chicken Biryani from Meghana Foods"})
@@ -690,7 +757,10 @@ def test_compare_sse_preserves_https_cart_urls_and_nulls_non_https(
     assert comp["zomato"]["cart_url"] == zomato_url
 
 
-def test_compare_sse_handles_unavailable_missing_partial_and_multi_restaurant_cart_urls() -> None:
+def test_compare_sse_handles_unavailable_missing_partial_and_multi_restaurant_cart_urls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = BhookhSettings()
     parsed = FoodQuery(raw_query="Biryani", intent=QueryIntent.CRAVING_DISCOVERY)
     swiggy_unavail = _make_quote(
         Platform.SWIGGY,
@@ -757,7 +827,11 @@ def test_compare_sse_handles_unavailable_missing_partial_and_multi_restaurant_ca
             {"synthesize": {"result": result}},
         ]
     )
-    app = create_web_app(graph_builder=lambda: fake_graph)
+    monkeypatch.setattr(
+        "bhookh.web.streaming.build_comparator_graph",
+        lambda *, model_name, settings: fake_graph,
+    )
+    app = create_web_app(settings=settings, model_name=settings.model)
     client = TestClient(app)
 
     resp = client.post("/api/compare", json={"query": "Biryani"})

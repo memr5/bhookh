@@ -4,12 +4,9 @@ from __future__ import annotations
 
 from typing import Any, cast
 
-from langchain_core.language_models.chat_models import BaseChatModel
 from langgraph.graph import END, START, StateGraph
 
 from bhookh.agent.nodes import (
-    PlatformFetcherFn,
-    QueryParserFn,
     create_parse_query_node,
     create_platform_node,
     synthesize_node,
@@ -37,12 +34,8 @@ def _route_after_parse(state: ComparatorState) -> list[str]:
 
 def build_comparator_graph(
     *,
-    llm: BaseChatModel | None = None,
-    query_parser: QueryParserFn | None = None,
-    swiggy_fetcher: PlatformFetcherFn | None = None,
-    zomato_fetcher: PlatformFetcherFn | None = None,
-    model_name: str | None = None,
-    settings: BhookhSettings | None = None,
+    model_name: str,
+    settings: BhookhSettings,
 ) -> Any:
     """Build and compile the parallel fan-out/fan-in LangGraph comparator workflow.
 
@@ -52,12 +45,8 @@ def build_comparator_graph(
     - ``parse_query`` -> parallel [``swiggy_node``, ``zomato_node``] -> ``synthesize`` -> ``END``
 
     Args:
-        llm: Optional shared LangChain chat model instance.
-        query_parser: Optional custom query parser (for testing).
-        swiggy_fetcher: Optional custom Swiggy platform fetcher (for testing).
-        zomato_fetcher: Optional custom Zomato platform fetcher (for testing).
-        model_name: Optional model identifier string.
-        settings: Optional runtime settings.
+        model_name: Model identifier string.
+        settings: Runtime settings.
 
     Returns:
         Compiled LangGraph runnable.
@@ -66,8 +55,6 @@ def build_comparator_graph(
     builder.add_node(
         "parse_query",
         create_parse_query_node(
-            llm=llm,
-            query_parser=query_parser,
             model_name=model_name,
             settings=settings,
         ),
@@ -76,8 +63,6 @@ def build_comparator_graph(
         "swiggy_node",
         create_platform_node(
             Platform.SWIGGY,
-            llm=llm,
-            fetcher=swiggy_fetcher,
             model_name=model_name,
             settings=settings,
         ),
@@ -86,8 +71,6 @@ def build_comparator_graph(
         "zomato_node",
         create_platform_node(
             Platform.ZOMATO,
-            llm=llm,
-            fetcher=zomato_fetcher,
             model_name=model_name,
             settings=settings,
         ),
@@ -110,15 +93,11 @@ def build_comparator_graph(
 async def run_comparison(
     query: str,
     *,
-    swiggy_address_id: str | None = None,
-    zomato_address_id: str | None = None,
-    address_hint_override: str | None = None,
-    model_name: str | None = None,
-    settings: BhookhSettings | None = None,
-    llm: BaseChatModel | None = None,
-    query_parser: QueryParserFn | None = None,
-    swiggy_fetcher: PlatformFetcherFn | None = None,
-    zomato_fetcher: PlatformFetcherFn | None = None,
+    swiggy_address_id: str | None,
+    zomato_address_id: str | None,
+    address_hint_override: str | None,
+    model_name: str,
+    settings: BhookhSettings,
 ) -> ComparisonResult:
     """Execute the comparator workflow end-to-end for a single user query.
 
@@ -127,12 +106,8 @@ async def run_comparison(
         swiggy_address_id: Optional explicit Swiggy native address ID or badge.
         zomato_address_id: Optional explicit Zomato native address ID or badge.
         address_hint_override: Optional shared free-text address hint override.
-        model_name: Optional LLM model override.
-        settings: Optional runtime settings.
-        llm: Optional pre-built chat model.
-        query_parser: Optional custom query parser (for testing).
-        swiggy_fetcher: Optional custom Swiggy fetcher (for testing).
-        zomato_fetcher: Optional custom Zomato fetcher (for testing).
+        model_name: LLM model identifier string.
+        settings: Runtime settings.
 
     Returns:
         Synthesized ``ComparisonResult``.
@@ -141,10 +116,6 @@ async def run_comparison(
         RuntimeError: If the graph completes without producing a ``ComparisonResult``.
     """
     graph = build_comparator_graph(
-        llm=llm,
-        query_parser=query_parser,
-        swiggy_fetcher=swiggy_fetcher,
-        zomato_fetcher=zomato_fetcher,
         model_name=model_name,
         settings=settings,
     )

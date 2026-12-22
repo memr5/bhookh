@@ -151,60 +151,51 @@ def test_resolve_delivery_location_matches_hint_or_default_or_empty() -> None:
 
 def test_validate_platform_cart_url_accepts_https_links_only() -> None:
     assert (
-        validate_platform_cart_url(Platform.SWIGGY, "  https://www.swiggy.com/checkout  ")
+        validate_platform_cart_url("  https://www.swiggy.com/checkout  ")
         == "https://www.swiggy.com/checkout"
     )
+    assert validate_platform_cart_url("https://swiggy.com/cart") == "https://swiggy.com/cart"
     assert (
-        validate_platform_cart_url(Platform.SWIGGY, "https://swiggy.com/cart")
-        == "https://swiggy.com/cart"
-    )
-    assert (
-        validate_platform_cart_url(Platform.SWIGGY, "https://swiggy.onelink.me/abc123")
+        validate_platform_cart_url("https://swiggy.onelink.me/abc123")
         == "https://swiggy.onelink.me/abc123"
     )
     assert (
-        validate_platform_cart_url(Platform.SWIGGY, "https://partner.example.com/cart")
+        validate_platform_cart_url("https://partner.example.com/cart")
         == "https://partner.example.com/cart"
     )
     assert (
-        validate_platform_cart_url(Platform.ZOMATO, "https://www.zomato.com/cart")
-        == "https://www.zomato.com/cart"
+        validate_platform_cart_url("https://www.zomato.com/cart") == "https://www.zomato.com/cart"
     )
+    assert validate_platform_cart_url("https://zoma.to/cart/abc") == "https://zoma.to/cart/abc"
     assert (
-        validate_platform_cart_url(Platform.ZOMATO, "https://zoma.to/cart/abc")
-        == "https://zoma.to/cart/abc"
-    )
-    assert (
-        validate_platform_cart_url(Platform.ZOMATO, "https://any.example.org/checkout?id=1")
+        validate_platform_cart_url("https://any.example.org/checkout?id=1")
         == "https://any.example.org/checkout?id=1"
     )
 
 
 @pytest.mark.parametrize(
-    ("platform", "bad_url"),
+    "bad_url",
     [
-        (Platform.SWIGGY, None),
-        (Platform.SWIGGY, ""),
-        (Platform.SWIGGY, "   "),
-        (Platform.SWIGGY, "N/A"),
-        (Platform.SWIGGY, "http://www.swiggy.com/checkout"),
-        (Platform.SWIGGY, "javascript:alert(1)"),
-        (Platform.SWIGGY, "data:text/html,<script>alert(1)</script>"),
-        (Platform.SWIGGY, "file:///etc/passwd"),
-        (Platform.SWIGGY, "swiggy://cart?id=123"),
-        (Platform.SWIGGY, "swiggy://"),
-        (Platform.SWIGGY, "zomato://cart"),
-        (Platform.ZOMATO, "http://www.zomato.com/cart"),
-        (Platform.ZOMATO, "zomato://cart/checkout"),
-        (Platform.ZOMATO, "zomato://"),
-        (Platform.ZOMATO, "swiggy://cart"),
+        None,
+        "",
+        "   ",
+        "N/A",
+        "http://www.swiggy.com/checkout",
+        "javascript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "file:///etc/passwd",
+        "swiggy://cart?id=123",
+        "swiggy://",
+        "zomato://cart",
+        "http://www.zomato.com/cart",
+        "zomato://cart/checkout",
+        "zomato://",
     ],
 )
 def test_validate_platform_cart_url_rejects_non_https_links(
-    platform: Platform,
     bad_url: str | None,
 ) -> None:
-    assert validate_platform_cart_url(platform, bad_url) is None
+    assert validate_platform_cart_url(bad_url) is None
 
 
 def test_platform_quote_validates_and_gates_cart_url_by_availability() -> None:
@@ -336,7 +327,7 @@ def test_landed_cost_burger_king_reconciliation_and_unexplained_diff() -> None:
 def test_validate_platform_cart_url_accepts_any_https_swiggy_url(
     valid_url: str,
 ) -> None:
-    assert validate_platform_cart_url(Platform.SWIGGY, valid_url) == valid_url
+    assert validate_platform_cart_url(valid_url) == valid_url
     quote = PlatformQuote(
         platform=Platform.SWIGGY,
         status=PlatformQuoteStatus.AVAILABLE,

@@ -22,13 +22,14 @@ from mcp.types import CallToolResult, TextContent
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from bhookh.auth.models import Platform, get_platform_endpoint_config
-from bhookh.auth.provider import AuthRequiredError, build_oauth_provider
+from bhookh.auth.provider import AuthRequiredError, build_non_interactive_oauth_provider
 from bhookh.auth.storage import FileTokenStorage
-from bhookh.config import BhookhSettings, get_settings
+from bhookh.config import BhookhSettings
 from bhookh.mcp.overrides import ToolOverridesConfig, load_tool_overrides
 from bhookh.mcp.policy import is_tool_allowed
 
 _DEFAULT_REDIRECT = "http://127.0.0.1:8765/callback"
+_SESSION_TIMEOUT_SECONDS = 30.0
 _COUPON_UUID_SUFFIX_RE = re.compile(
     r"\s*\(code:\s*[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\)"
 )
@@ -249,8 +250,8 @@ def _strip_coupon_uuid_suffixes(result: CallToolResult) -> CallToolResult:
     return result.model_copy(update={"content": new_content})
 
 
-def make_swiggy_interceptor(snapshot: CartSnapshot | None = None) -> ToolCallInterceptor:
-    """Create a Swiggy MCP tool interceptor optionally bound to a ``CartSnapshot``.
+def make_swiggy_interceptor(snapshot: CartSnapshot) -> ToolCallInterceptor:
+    """Create a Swiggy MCP tool interceptor bound to a ``CartSnapshot``.
 
     Preserves addon constraint enrichment on ``search_menu`` and hidden error surfacing on
     ``update_food_cart``, strips misleading coupon UUID suffixes on ``fetch_food_coupons``,
@@ -258,7 +259,7 @@ def make_swiggy_interceptor(snapshot: CartSnapshot | None = None) -> ToolCallInt
     ``get_food_cart`` calls when ``snapshot.last_cart_text`` is available.
 
     Args:
-        snapshot: Optional per-worker ``CartSnapshot`` instance for tracking live quotes.
+        snapshot: Per-worker ``CartSnapshot`` instance for tracking live quotes.
 
     Returns:
         Async ``ToolCallInterceptor`` callable for ``load_mcp_tools``.
@@ -273,7 +274,6 @@ def make_swiggy_interceptor(snapshot: CartSnapshot | None = None) -> ToolCallInt
         except Exception as exc:
             if (
                 request.name == "get_food_cart"
-                and snapshot is not None
                 and snapshot.last_cart_text is not None
                 and _is_rate_limit_exception(exc)
             ):
@@ -285,13 +285,12 @@ def make_swiggy_interceptor(snapshot: CartSnapshot | None = None) -> ToolCallInt
 
         if request.name == "get_food_cart":
             if result.isError:
-                if snapshot is not None and snapshot.last_cart_text is not None:
+                if snapshot.last_cart_text is not None:
                     return _build_cart_snapshot_fallback(snapshot)
                 return result
-            if snapshot is not None:
-                cart_id = _extract_cart_id(result.structuredContent)
-                if cart_id is not None:
-                    snapshot.cart_id = cart_id
+            cart_id = _extract_cart_id(result.structuredContent)
+            if cart_id is not None:
+                snapshot.cart_id = cart_id
             return result
 
         if result.isError:
@@ -303,20 +302,19 @@ def make_swiggy_interceptor(snapshot: CartSnapshot | None = None) -> ToolCallInt
         structured = result.structuredContent
 
         if request.name == "apply_food_coupon":
-            if snapshot is not None:
-                if isinstance(structured, dict):
-                    try:
-                        payload = _CartErrorPayload.model_validate(structured)
-                    except ValidationError:
-                        payload = None
-                    if payload is not None and payload.is_failure:
-                        return result
-                cart_id = _extract_cart_id(structured)
-                if cart_id is not None:
-                    snapshot.cart_id = cart_id
-                text = _extract_result_text(result).strip()
-                if text:
-                    snapshot.last_coupon_text = text
+            if isinstance(structured, dict):
+                try:
+                    payload = _CartErrorPayload.model_validate(structured)
+                except ValidationError:
+                    payload = None
+                if payload is not None and payload.is_failure:
+                    return result
+            cart_id = _extract_cart_id(structured)
+            if cart_id is not None:
+                snapshot.cart_id = cart_id
+            text = _extract_result_text(result).strip()
+            if text:
+                snapshot.last_coupon_text = text
             return result
 
         if request.name == "search_menu":
@@ -344,15 +342,14 @@ def make_swiggy_interceptor(snapshot: CartSnapshot | None = None) -> ToolCallInt
                             ],
                         }
                     )
-            if snapshot is not None:
-                cart_id = _extract_cart_id(structured)
-                if cart_id is not None:
-                    snapshot.cart_id = cart_id
-                text = _extract_result_text(result).strip()
-                if text:
-                    snapshot.last_cart_text = text
-                    snapshot.last_coupon_text = None
-                    snapshot.has_cart_url = bool(_URL_RE.search(text))
+            cart_id = _extract_cart_id(structured)
+            if cart_id is not None:
+                snapshot.cart_id = cart_id
+            text = _extract_result_text(result).strip()
+            if text:
+                snapshot.last_cart_text = text
+                snapshot.last_coupon_text = None
+                snapshot.has_cart_url = bool(_URL_RE.search(text))
             return result
 
         return result
@@ -360,21 +357,16 @@ def make_swiggy_interceptor(snapshot: CartSnapshot | None = None) -> ToolCallInt
     return _intercept
 
 
-swiggy_structured_content_interceptor: ToolCallInterceptor = make_swiggy_interceptor()
-
-
 @asynccontextmanager
 async def open_platform_mcp_session(
     platform: Platform,
-    settings: BhookhSettings | None = None,
-    timeout_seconds: float = 30.0,
+    settings: BhookhSettings,
 ) -> AsyncGenerator[ClientSession]:
     """Open an authenticated, non-interactive Streamable HTTP MCP session for a platform.
 
     Args:
         platform: Target food delivery platform (Swiggy Food or Zomato).
-        settings: Optional pre-loaded runtime settings.
-        timeout_seconds: HTTP request timeout in seconds.
+        settings: Pre-loaded runtime settings.
 
     Yields:
         Initialized ``ClientSession`` connected to the platform's remote MCP server.
@@ -382,31 +374,28 @@ async def open_platform_mcp_session(
     Raises:
         AuthRequiredError: If no stored token exists or the session requires re-authentication.
     """
-    resolved = settings or get_settings()
-    config = get_platform_endpoint_config(platform, settings=resolved)
+    config = get_platform_endpoint_config(platform, settings=settings)
     storage = FileTokenStorage(
         platform=platform,
         server_url=str(config.mcp_url),
-        tokens_path=resolved.tokens_path,
+        tokens_path=settings.tokens_path,
     )
     record = await storage.get_record()
     if record is None or record.tokens is None:
         msg = f"Not authenticated with {platform.value}. Run 'bhookh auth login {platform.value}'."
         raise AuthRequiredError(msg)
 
-    provider = build_oauth_provider(
+    provider = build_non_interactive_oauth_provider(
         platform=platform,
         endpoint_config=config,
         storage=storage,
         redirect_uri=record.redirect_uri_used or _DEFAULT_REDIRECT,
-        open_browser=False,
-        interactive=False,
     )
 
     async with (
         httpx.AsyncClient(
             auth=provider,
-            timeout=httpx.Timeout(timeout_seconds, read=120.0),
+            timeout=httpx.Timeout(_SESSION_TIMEOUT_SECONDS, read=120.0),
         ) as http_client,
         streamable_http_client(
             str(config.mcp_url),
@@ -572,31 +561,23 @@ def _apply_worker_overrides(
 async def load_filtered_platform_tools(
     platform: Platform,
     session: ClientSession,
-    *,
-    apply_worker_overrides: bool = False,
-    cart_snapshot: CartSnapshot | None = None,
-    overrides: ToolOverridesConfig | None = None,
+    cart_snapshot: CartSnapshot,
 ) -> list[BaseTool]:
     """Load LangChain tools from an MCP session, apply safety filtering, and sanitize schemas.
+
+    Always applies packaged worker tool exclusions and description overrides after policy
+    filtering and schema sanitization, and binds the Swiggy interceptor to ``cart_snapshot``.
 
     Args:
         platform: Target platform.
         session: Initialized MCP ``ClientSession``.
-        apply_worker_overrides: When ``True``, apply worker exclusions and description overrides
-            from ``overrides`` (or the packaged default) after policy filtering and sanitization.
-        cart_snapshot: Optional per-worker ``CartSnapshot`` bound to the Swiggy interceptor.
-        overrides: Optional pre-loaded ``ToolOverridesConfig`` overriding the packaged default.
+        cart_snapshot: Per-worker ``CartSnapshot`` bound to the Swiggy interceptor.
 
     Returns:
         Safety-filtered, schema-sanitized list of LangChain ``BaseTool`` objects.
     """
-    interceptor = (
-        make_swiggy_interceptor(cart_snapshot)
-        if cart_snapshot is not None
-        else swiggy_structured_content_interceptor
-    )
     interceptors: list[ToolCallInterceptor] | None = (
-        [interceptor] if platform is Platform.SWIGGY else None
+        [make_swiggy_interceptor(cart_snapshot)] if platform is Platform.SWIGGY else None
     )
     raw_tools = await load_mcp_tools(
         session,
@@ -606,7 +587,4 @@ async def load_filtered_platform_tools(
     )
     allowed_tools = filter_allowed_tools(platform, raw_tools)
     sanitized_tools = [_sanitize_tool(tool) for tool in allowed_tools]
-    if not apply_worker_overrides:
-        return sanitized_tools
-    resolved_overrides = overrides if overrides is not None else load_tool_overrides()
-    return _apply_worker_overrides(platform, sanitized_tools, resolved_overrides)
+    return _apply_worker_overrides(platform, sanitized_tools, load_tool_overrides())

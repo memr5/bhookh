@@ -588,7 +588,7 @@ def _parse_page_result(
     platform: Platform,
     result: Any,
     *,
-    index_offset: int = 0,
+    index_offset: int,
 ) -> tuple[list[DeliveryLocation], dict[str, Any] | None, int | None, bool]:
     """Parse a single MCP address-tool response page.
 
@@ -659,7 +659,7 @@ def parse_locations_from_tool_result(
     Returns:
         List of parsed ``DeliveryLocation`` records with unique badges and display names.
     """
-    locations, _, _, has_explicit_default = _parse_page_result(platform, result)
+    locations, _, _, has_explicit_default = _parse_page_result(platform, result, index_offset=0)
     return _finalize_platform_locations(locations, has_explicit_default=has_explicit_default)
 
 

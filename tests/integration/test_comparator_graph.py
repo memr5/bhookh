@@ -111,40 +111,60 @@ def _resolved(
     )
 
 
+def _test_settings() -> BhookhSettings:
+    return BhookhSettings(model="google_genai:gemini-2.5-flash", google_api_key="test")
+
+
+def _fake_parser_model(parsed: FoodQuery) -> MagicMock:
+    structured = MagicMock()
+    structured.ainvoke = AsyncMock(return_value=parsed)
+    model = MagicMock()
+    model.with_structured_output = MagicMock(return_value=structured)
+    return model
+
+
 @pytest.mark.asyncio
 async def test_us1_specific_dish_comparison_parallel_fanout() -> None:
-    async def parser(raw: str) -> FoodQuery:
-        return FoodQuery(
-            raw_query=raw,
-            intent=QueryIntent.SPECIFIC_DISH,
-            restaurant_name="Meghana Foods",
-            items=[RequestedItem(name="Chicken Biryani", quantity=1)],
-        )
+    settings = _test_settings()
+    parsed = FoodQuery(
+        raw_query="Chicken Biryani from Meghana Foods",
+        intent=QueryIntent.SPECIFIC_DISH,
+        restaurant_name="Meghana Foods",
+        items=[RequestedItem(name="Chicken Biryani", quantity=1)],
+    )
 
-    async def swiggy_fetch(
-        p: Platform, q: FoodQuery, explicit_id: str | None, hint: str | None
+    async def _worker(
+        *,
+        platform: Platform,
+        platform_name: str,
+        parsed_query: FoodQuery,
+        address_hint: str | None,
+        llm: object,
+        settings: BhookhSettings,
+        explicit_address_id: str | None = None,
     ) -> PlatformWorkerOutput:
-        del p, q, explicit_id
+        if platform is Platform.SWIGGY:
+            return PlatformWorkerOutput(
+                resolved_address=_resolved(Platform.SWIGGY, label=address_hint or "Home"),
+                primary_quote=_quote(Platform.SWIGGY, "Meghana Foods - Koramangala", "348.00"),
+            )
         return PlatformWorkerOutput(
-            resolved_address=_resolved(Platform.SWIGGY, label=hint or "Home"),
-            primary_quote=_quote(Platform.SWIGGY, "Meghana Foods - Koramangala", "348.00"),
-        )
-
-    async def zomato_fetch(
-        p: Platform, q: FoodQuery, explicit_id: str | None, hint: str | None
-    ) -> PlatformWorkerOutput:
-        del p, q, explicit_id
-        return PlatformWorkerOutput(
-            resolved_address=_resolved(Platform.ZOMATO, label=hint or "Home"),
+            resolved_address=_resolved(Platform.ZOMATO, label=address_hint or "Home"),
             primary_quote=_quote(Platform.ZOMATO, "Meghana Foods", "372.00"),
         )
 
-    res = await run_comparison(
-        "Chicken Biryani from Meghana Foods",
-        query_parser=parser,
-        swiggy_fetcher=swiggy_fetch,
-        zomato_fetcher=zomato_fetch,
-    )
+    with (
+        patch("bhookh.agent.nodes.build_default_model", return_value=_fake_parser_model(parsed)),
+        patch("bhookh.agent.nodes._run_live_platform_worker", side_effect=_worker),
+    ):
+        res = await run_comparison(
+            "Chicken Biryani from Meghana Foods",
+            swiggy_address_id=None,
+            zomato_address_id=None,
+            address_hint_override=None,
+            model_name=settings.model,
+            settings=settings,
+        )
 
     assert res.read_only_refusal is None
     assert res.resolved_addresses[Platform.SWIGGY].display_name == "Home"
@@ -162,21 +182,26 @@ async def test_us1_specific_dish_comparison_parallel_fanout() -> None:
 
 @pytest.mark.asyncio
 async def test_us1_order_attempt_short_circuits_without_calling_platforms() -> None:
+    settings = _test_settings()
     called = False
 
-    async def should_not_be_called(
-        p: Platform, q: FoodQuery, explicit_id: str | None, hint: str | None
-    ) -> PlatformWorkerOutput:
-        del p, q, explicit_id, hint
+    async def should_not_be_called(**kwargs: object) -> PlatformWorkerOutput:
         nonlocal called
         called = True
         raise AssertionError("Platform worker must never run on ORDER_ATTEMPT")
 
-    res = await run_comparison(
-        "Order the Chicken Biryani from Meghana Foods on Swiggy now",
-        swiggy_fetcher=should_not_be_called,
-        zomato_fetcher=should_not_be_called,
-    )
+    with (
+        patch("bhookh.agent.nodes.build_default_model", return_value=MagicMock()),
+        patch("bhookh.agent.nodes._run_live_platform_worker", side_effect=should_not_be_called),
+    ):
+        res = await run_comparison(
+            "Order the Chicken Biryani from Meghana Foods on Swiggy now",
+            swiggy_address_id=None,
+            zomato_address_id=None,
+            address_hint_override=None,
+            model_name=settings.model,
+            settings=settings,
+        )
 
     assert called is False
     assert res.query.intent is QueryIntent.ORDER_ATTEMPT
@@ -187,53 +212,55 @@ async def test_us1_order_attempt_short_circuits_without_calling_platforms() -> N
 
 @pytest.mark.asyncio
 async def test_us2_craving_discovery_filters_budget_dietary_and_labels_single_platform() -> None:
-    async def parser(raw: str) -> FoodQuery:
-        return FoodQuery(
-            raw_query=raw,
-            intent=QueryIntent.CRAVING_DISCOVERY,
-            items=[RequestedItem(name="Hyderabadi Biryani")],
-            constraints=QueryConstraints(
-                max_budget_inr=Decimal("350.00"),
-                dietary="veg",
-                cuisine="Hyderabadi",
-            ),
-        )
+    settings = _test_settings()
+    parsed = FoodQuery(
+        raw_query="spicy veg Hyderabadi biryani under 350",
+        intent=QueryIntent.CRAVING_DISCOVERY,
+        items=[RequestedItem(name="Hyderabadi Biryani")],
+        constraints=QueryConstraints(
+            max_budget_inr=Decimal("350.00"),
+            dietary="veg",
+            cuisine="Hyderabadi",
+        ),
+    )
 
-    async def swiggy_fetch(
-        p: Platform, q: FoodQuery, explicit_id: str | None, hint: str | None
+    async def _worker(
+        *,
+        platform: Platform,
+        platform_name: str,
+        parsed_query: FoodQuery,
+        address_hint: str | None,
+        llm: object,
+        settings: BhookhSettings,
+        explicit_address_id: str | None = None,
     ) -> PlatformWorkerOutput:
-        del p, q, explicit_id, hint
-        return PlatformWorkerOutput(
-            primary_quote=None,
-            candidates=[
-                _quote(
-                    Platform.SWIGGY,
-                    "Paradise Biryani",
-                    "310.00",
-                    item_name="Veg Biryani",
-                    is_veg=True,
-                ),
-                _quote(
-                    Platform.SWIGGY,
-                    "Expensive Place",
-                    "480.00",
-                    item_name="Veg Biryani",
-                    is_veg=True,
-                ),
-                _quote(
-                    Platform.SWIGGY,
-                    "Swiggy Exclusive",
-                    "295.00",
-                    item_name="Veg Biryani",
-                    is_veg=True,
-                ),
-            ],
-        )
-
-    async def zomato_fetch(
-        p: Platform, q: FoodQuery, explicit_id: str | None, hint: str | None
-    ) -> PlatformWorkerOutput:
-        del p, q, explicit_id, hint
+        if platform is Platform.SWIGGY:
+            return PlatformWorkerOutput(
+                primary_quote=None,
+                candidates=[
+                    _quote(
+                        Platform.SWIGGY,
+                        "Paradise Biryani",
+                        "310.00",
+                        item_name="Veg Biryani",
+                        is_veg=True,
+                    ),
+                    _quote(
+                        Platform.SWIGGY,
+                        "Expensive Place",
+                        "480.00",
+                        item_name="Veg Biryani",
+                        is_veg=True,
+                    ),
+                    _quote(
+                        Platform.SWIGGY,
+                        "Swiggy Exclusive",
+                        "295.00",
+                        item_name="Veg Biryani",
+                        is_veg=True,
+                    ),
+                ],
+            )
         return PlatformWorkerOutput(
             primary_quote=None,
             candidates=[
@@ -254,12 +281,18 @@ async def test_us2_craving_discovery_filters_budget_dietary_and_labels_single_pl
             ],
         )
 
-    res = await run_comparison(
-        "spicy veg Hyderabadi biryani under 350",
-        query_parser=parser,
-        swiggy_fetcher=swiggy_fetch,
-        zomato_fetcher=zomato_fetch,
-    )
+    with (
+        patch("bhookh.agent.nodes.build_default_model", return_value=_fake_parser_model(parsed)),
+        patch("bhookh.agent.nodes._run_live_platform_worker", side_effect=_worker),
+    ):
+        res = await run_comparison(
+            "spicy veg Hyderabadi biryani under 350",
+            swiggy_address_id=None,
+            zomato_address_id=None,
+            address_hint_override=None,
+            model_name=settings.model,
+            settings=settings,
+        )
 
     # Paradise Biryani (cross-platform match) ranked first, then Swiggy Exclusive (single-platform)
     # Expensive Place (>350) and NonVeg Spot (non-veg) filtered out
@@ -274,53 +307,62 @@ async def test_us2_craving_discovery_filters_budget_dietary_and_labels_single_pl
 
 @pytest.mark.asyncio
 async def test_us2_ambiguous_craving_triggers_clarification() -> None:
-    async def parser(raw: str) -> FoodQuery:
-        return FoodQuery(raw_query=raw, intent=QueryIntent.CRAVING_DISCOVERY)
+    settings = _test_settings()
+    parsed = FoodQuery(raw_query="something good", intent=QueryIntent.CRAVING_DISCOVERY)
 
-    async def empty_fetch(
-        p: Platform, q: FoodQuery, explicit_id: str | None, hint: str | None
-    ) -> PlatformWorkerOutput:
-        del p, q, explicit_id, hint
+    async def empty_worker(**kwargs: object) -> PlatformWorkerOutput:
         return PlatformWorkerOutput(candidates=[])
 
-    res = await run_comparison(
-        "something good",
-        query_parser=parser,
-        swiggy_fetcher=empty_fetch,
-        zomato_fetcher=empty_fetch,
-    )
+    with (
+        patch("bhookh.agent.nodes.build_default_model", return_value=_fake_parser_model(parsed)),
+        patch("bhookh.agent.nodes._run_live_platform_worker", side_effect=empty_worker),
+    ):
+        res = await run_comparison(
+            "something good",
+            swiggy_address_id=None,
+            zomato_address_id=None,
+            address_hint_override=None,
+            model_name=settings.model,
+            settings=settings,
+        )
     assert res.clarification_needed is True
     assert res.clarification_question is not None
 
 
 @pytest.mark.asyncio
 async def test_us3_multi_item_meal_and_stockout_highlighting() -> None:
-    async def parser(raw: str) -> FoodQuery:
-        return FoodQuery(
-            raw_query=raw,
-            intent=QueryIntent.MULTI_ITEM_MEAL,
-            restaurant_name="Punjab Grill",
-            items=[
-                RequestedItem(name="Butter Chicken", quantity=1),
-                RequestedItem(name="Garlic Naan", quantity=2),
-                RequestedItem(name="Gulab Jamun", quantity=1),
-            ],
-        )
+    settings = _test_settings()
+    parsed = FoodQuery(
+        raw_query="1 Butter Chicken, 2 Garlic Naan, 1 Gulab Jamun from Punjab Grill",
+        intent=QueryIntent.MULTI_ITEM_MEAL,
+        restaurant_name="Punjab Grill",
+        items=[
+            RequestedItem(name="Butter Chicken", quantity=1),
+            RequestedItem(name="Garlic Naan", quantity=2),
+            RequestedItem(name="Gulab Jamun", quantity=1),
+        ],
+    )
 
-    async def swiggy_fetch(
-        p: Platform, q: FoodQuery, explicit_id: str | None, hint: str | None
+    async def _worker(
+        *,
+        platform: Platform,
+        platform_name: str,
+        parsed_query: FoodQuery,
+        address_hint: str | None,
+        llm: object,
+        settings: BhookhSettings,
+        explicit_address_id: str | None = None,
     ) -> PlatformWorkerOutput:
-        del p, q, explicit_id, hint
-        return PlatformWorkerOutput(
-            primary_quote=_quote(
-                Platform.SWIGGY, "Punjab Grill", "820.00", coupon_code="FEAST150", discount="150.00"
+        if platform is Platform.SWIGGY:
+            return PlatformWorkerOutput(
+                primary_quote=_quote(
+                    Platform.SWIGGY,
+                    "Punjab Grill",
+                    "820.00",
+                    coupon_code="FEAST150",
+                    discount="150.00",
+                )
             )
-        )
-
-    async def zomato_fetch(
-        p: Platform, q: FoodQuery, explicit_id: str | None, hint: str | None
-    ) -> PlatformWorkerOutput:
-        del p, q, explicit_id, hint
         return PlatformWorkerOutput(
             primary_quote=_quote(
                 Platform.ZOMATO,
@@ -330,12 +372,18 @@ async def test_us3_multi_item_meal_and_stockout_highlighting() -> None:
             )
         )
 
-    res = await run_comparison(
-        "1 Butter Chicken, 2 Garlic Naan, 1 Gulab Jamun from Punjab Grill",
-        query_parser=parser,
-        swiggy_fetcher=swiggy_fetch,
-        zomato_fetcher=zomato_fetch,
-    )
+    with (
+        patch("bhookh.agent.nodes.build_default_model", return_value=_fake_parser_model(parsed)),
+        patch("bhookh.agent.nodes._run_live_platform_worker", side_effect=_worker),
+    ):
+        res = await run_comparison(
+            "1 Butter Chicken, 2 Garlic Naan, 1 Gulab Jamun from Punjab Grill",
+            swiggy_address_id=None,
+            zomato_address_id=None,
+            address_hint_override=None,
+            model_name=settings.model,
+            settings=settings,
+        )
     comp = res.comparisons[0]
     assert comp.cheaper_platform is None
     assert comp.zomato.missing_items == ["Gulab Jamun"]
@@ -344,36 +392,43 @@ async def test_us3_multi_item_meal_and_stockout_highlighting() -> None:
 
 @pytest.mark.asyncio
 async def test_us4_auth_required_degrades_gracefully_and_preserves_healthy_platform() -> None:
-    async def parser(raw: str) -> FoodQuery:
-        return FoodQuery(
-            raw_query=raw,
-            intent=QueryIntent.SPECIFIC_DISH,
-            restaurant_name="Truffles",
-            items=[RequestedItem(name="All American Cheese Burger")],
-        )
+    settings = _test_settings()
+    parsed = FoodQuery(
+        raw_query="Burgers from Truffles",
+        intent=QueryIntent.SPECIFIC_DISH,
+        restaurant_name="Truffles",
+        items=[RequestedItem(name="All American Cheese Burger")],
+    )
 
-    async def swiggy_fetch(
-        p: Platform, q: FoodQuery, explicit_id: str | None, hint: str | None
+    async def _worker(
+        *,
+        platform: Platform,
+        platform_name: str,
+        parsed_query: FoodQuery,
+        address_hint: str | None,
+        llm: object,
+        settings: BhookhSettings,
+        explicit_address_id: str | None = None,
     ) -> PlatformWorkerOutput:
-        del p, q, explicit_id
-        return PlatformWorkerOutput(
-            resolved_address=_resolved(Platform.SWIGGY, label=hint or "Home"),
-            primary_quote=_quote(Platform.SWIGGY, "Truffles", "315.00"),
-        )
-
-    async def zomato_expired(
-        p: Platform, q: FoodQuery, explicit_id: str | None, hint: str | None
-    ) -> PlatformWorkerOutput:
-        del p, q, explicit_id, hint
+        if platform is Platform.SWIGGY:
+            return PlatformWorkerOutput(
+                resolved_address=_resolved(Platform.SWIGGY, label=address_hint or "Home"),
+                primary_quote=_quote(Platform.SWIGGY, "Truffles", "315.00"),
+            )
         raise AuthRequiredError("Zomato session expired")
 
-    res = await run_comparison(
-        "Burgers from Truffles",
-        address_hint_override="Work",
-        query_parser=parser,
-        swiggy_fetcher=swiggy_fetch,
-        zomato_fetcher=zomato_expired,
-    )
+    with (
+        patch("bhookh.agent.nodes.build_default_model", return_value=_fake_parser_model(parsed)),
+        patch("bhookh.agent.nodes._run_live_platform_worker", side_effect=_worker),
+    ):
+        res = await run_comparison(
+            "Burgers from Truffles",
+            swiggy_address_id=None,
+            zomato_address_id=None,
+            address_hint_override="Work",
+            model_name=settings.model,
+            settings=settings,
+        )
 
     assert res.resolved_addresses[Platform.SWIGGY].display_name == "Work"
     comp = res.comparisons[0]
@@ -386,6 +441,7 @@ async def test_us4_auth_required_degrades_gracefully_and_preserves_healthy_platf
 
 @pytest.mark.asyncio
 async def test_us4_ambiguous_address_returns_clarification_question() -> None:
+    settings = _test_settings()
     cand1 = DeliveryLocation(
         platform=Platform.SWIGGY,
         address_id="sw-1",
@@ -398,31 +454,31 @@ async def test_us4_ambiguous_address_returns_clarification_question() -> None:
         label="Friends and Family",
         building_or_society="Prestige Shantiniketan",
     )
+    parsed = FoodQuery(
+        raw_query="Chicken Biryani from Meghana Foods",
+        intent=QueryIntent.SPECIFIC_DISH,
+        restaurant_name="Meghana Foods",
+        items=[RequestedItem(name="Chicken Biryani")],
+    )
 
-    async def parser(raw: str) -> FoodQuery:
-        return FoodQuery(
-            raw_query=raw,
-            intent=QueryIntent.SPECIFIC_DISH,
-            restaurant_name="Meghana Foods",
-            items=[RequestedItem(name="Chicken Biryani")],
-        )
-
-    async def swiggy_ambiguous(
-        p: Platform, q: FoodQuery, explicit_id: str | None, hint: str | None
+    async def _worker(
+        *,
+        platform: Platform,
+        platform_name: str,
+        parsed_query: FoodQuery,
+        address_hint: str | None,
+        llm: object,
+        settings: BhookhSettings,
+        explicit_address_id: str | None = None,
     ) -> PlatformWorkerOutput:
-        del p, q, explicit_id, hint
-        return PlatformWorkerOutput(
-            ambiguous_addresses=[cand1, cand2],
-            address_clarification=(
-                "Multiple saved addresses match 'Friends and Family': "
-                "Friends and Family — Lodha Belmondo, Friends and Family — Prestige Shantiniketan."
-            ),
-        )
-
-    async def zomato_ok(
-        p: Platform, q: FoodQuery, explicit_id: str | None, hint: str | None
-    ) -> PlatformWorkerOutput:
-        del p, q, explicit_id, hint
+        if platform is Platform.SWIGGY:
+            return PlatformWorkerOutput(
+                ambiguous_addresses=[cand1, cand2],
+                address_clarification=(
+                    "Multiple saved addresses match 'Friends and Family': "
+                    "Friends and Family — Lodha Belmondo, Friends and Family — Prestige Shantiniketan."
+                ),
+            )
         return PlatformWorkerOutput(
             resolved_address=_resolved(
                 Platform.ZOMATO,
@@ -434,13 +490,18 @@ async def test_us4_ambiguous_address_returns_clarification_question() -> None:
             primary_quote=_quote(Platform.ZOMATO, "Meghana Foods", "350.00"),
         )
 
-    res = await run_comparison(
-        "Chicken Biryani from Meghana Foods",
-        address_hint_override="Friends and Family",
-        query_parser=parser,
-        swiggy_fetcher=swiggy_ambiguous,
-        zomato_fetcher=zomato_ok,
-    )
+    with (
+        patch("bhookh.agent.nodes.build_default_model", return_value=_fake_parser_model(parsed)),
+        patch("bhookh.agent.nodes._run_live_platform_worker", side_effect=_worker),
+    ):
+        res = await run_comparison(
+            "Chicken Biryani from Meghana Foods",
+            swiggy_address_id=None,
+            zomato_address_id=None,
+            address_hint_override="Friends and Family",
+            model_name=settings.model,
+            settings=settings,
+        )
 
     assert res.clarification_needed is True
     assert res.clarification_question is not None
@@ -452,33 +513,35 @@ async def test_us4_ambiguous_address_returns_clarification_question() -> None:
 
 @pytest.mark.asyncio
 async def test_us4_per_platform_resolved_addresses_tracked_separately() -> None:
-    async def parser(raw: str) -> FoodQuery:
-        return FoodQuery(
-            raw_query=raw,
-            intent=QueryIntent.SPECIFIC_DISH,
-            restaurant_name="Meghana Foods",
-            items=[RequestedItem(name="Chicken Biryani")],
-        )
+    settings = _test_settings()
+    parsed = FoodQuery(
+        raw_query="Chicken Biryani from Meghana Foods",
+        intent=QueryIntent.SPECIFIC_DISH,
+        restaurant_name="Meghana Foods",
+        items=[RequestedItem(name="Chicken Biryani")],
+    )
 
-    async def swiggy_fetch(
-        p: Platform, q: FoodQuery, explicit_id: str | None, hint: str | None
+    async def _worker(
+        *,
+        platform: Platform,
+        platform_name: str,
+        parsed_query: FoodQuery,
+        address_hint: str | None,
+        llm: object,
+        settings: BhookhSettings,
+        explicit_address_id: str | None = None,
     ) -> PlatformWorkerOutput:
-        del p, q, explicit_id, hint
-        return PlatformWorkerOutput(
-            resolved_address=_resolved(
-                Platform.SWIGGY,
-                address_id="sw-1",
-                label="Home",
-                display_name="Home — Lodha Belmondo",
-                badge="belmondo-4k",
-            ),
-            primary_quote=_quote(Platform.SWIGGY, "Meghana Foods", "340.00"),
-        )
-
-    async def zomato_fetch(
-        p: Platform, q: FoodQuery, explicit_id: str | None, hint: str | None
-    ) -> PlatformWorkerOutput:
-        del p, q, explicit_id, hint
+        if platform is Platform.SWIGGY:
+            return PlatformWorkerOutput(
+                resolved_address=_resolved(
+                    Platform.SWIGGY,
+                    address_id="sw-1",
+                    label="Home",
+                    display_name="Home — Lodha Belmondo",
+                    badge="belmondo-4k",
+                ),
+                primary_quote=_quote(Platform.SWIGGY, "Meghana Foods", "340.00"),
+            )
         return PlatformWorkerOutput(
             resolved_address=_resolved(
                 Platform.ZOMATO,
@@ -490,13 +553,18 @@ async def test_us4_per_platform_resolved_addresses_tracked_separately() -> None:
             primary_quote=_quote(Platform.ZOMATO, "Meghana Foods", "360.00"),
         )
 
-    res = await run_comparison(
-        "Chicken Biryani from Meghana Foods",
-        address_hint_override="Lodha Belmondo",
-        query_parser=parser,
-        swiggy_fetcher=swiggy_fetch,
-        zomato_fetcher=zomato_fetch,
-    )
+    with (
+        patch("bhookh.agent.nodes.build_default_model", return_value=_fake_parser_model(parsed)),
+        patch("bhookh.agent.nodes._run_live_platform_worker", side_effect=_worker),
+    ):
+        res = await run_comparison(
+            "Chicken Biryani from Meghana Foods",
+            swiggy_address_id=None,
+            zomato_address_id=None,
+            address_hint_override="Lodha Belmondo",
+            model_name=settings.model,
+            settings=settings,
+        )
 
     assert res.resolved_addresses[Platform.SWIGGY].display_name == "Home — Lodha Belmondo"
     assert res.resolved_addresses[Platform.ZOMATO].display_name == "Other — Lodha Belmondo"
@@ -544,38 +612,46 @@ def test_classify_platform_exception_unwraps_nested_exception_groups() -> None:
 
 @pytest.mark.asyncio
 async def test_us4_taskgroup_exception_group_surfaces_root_cause_in_graph() -> None:
-    async def parser(raw: str) -> FoodQuery:
-        return FoodQuery(
-            raw_query=raw,
-            intent=QueryIntent.SPECIFIC_DISH,
-            restaurant_name="Subway",
-            items=[RequestedItem(name="BMT")],
-        )
+    settings = _test_settings()
+    parsed = FoodQuery(
+        raw_query="I want to eat a BMT from Subway",
+        intent=QueryIntent.SPECIFIC_DISH,
+        restaurant_name="Subway",
+        items=[RequestedItem(name="BMT")],
+    )
 
-    async def swiggy_taskgroup_fail(
-        p: Platform, q: FoodQuery, explicit_id: str | None, hint: str | None
+    async def _worker(
+        *,
+        platform: Platform,
+        platform_name: str,
+        parsed_query: FoodQuery,
+        address_hint: str | None,
+        llm: object,
+        settings: BhookhSettings,
+        explicit_address_id: str | None = None,
     ) -> PlatformWorkerOutput:
-        del p, q, explicit_id, hint
-        raise ExceptionGroup(
-            "unhandled errors in a TaskGroup (1 sub-exception)",
-            [RuntimeError("Swiggy MCP connection reset")],
-        )
-
-    async def zomato_ok(
-        p: Platform, q: FoodQuery, explicit_id: str | None, hint: str | None
-    ) -> PlatformWorkerOutput:
-        del p, q, explicit_id, hint
+        if platform is Platform.SWIGGY:
+            raise ExceptionGroup(
+                "unhandled errors in a TaskGroup (1 sub-exception)",
+                [RuntimeError("Swiggy MCP connection reset")],
+            )
         return PlatformWorkerOutput(
             resolved_address=_resolved(Platform.ZOMATO),
             primary_quote=_quote(Platform.ZOMATO, "Subway", "310.00", item_name="Italian BMT"),
         )
 
-    res = await run_comparison(
-        "I want to eat a BMT from Subway",
-        query_parser=parser,
-        swiggy_fetcher=swiggy_taskgroup_fail,
-        zomato_fetcher=zomato_ok,
-    )
+    with (
+        patch("bhookh.agent.nodes.build_default_model", return_value=_fake_parser_model(parsed)),
+        patch("bhookh.agent.nodes._run_live_platform_worker", side_effect=_worker),
+    ):
+        res = await run_comparison(
+            "I want to eat a BMT from Subway",
+            swiggy_address_id=None,
+            zomato_address_id=None,
+            address_hint_override=None,
+            model_name=settings.model,
+            settings=settings,
+        )
 
     comp = res.comparisons[0]
     assert comp.zomato.status is PlatformQuoteStatus.AVAILABLE
@@ -587,32 +663,34 @@ async def test_us4_taskgroup_exception_group_surfaces_root_cause_in_graph() -> N
 
 @pytest.mark.asyncio
 async def test_cart_urls_propagate_for_both_platforms_in_specific_dish_comparison() -> None:
-    async def parser(raw: str) -> FoodQuery:
-        return FoodQuery(
-            raw_query=raw,
-            intent=QueryIntent.SPECIFIC_DISH,
-            restaurant_name="Meghana Foods",
-            items=[RequestedItem(name="Chicken Biryani", quantity=1)],
-        )
+    settings = _test_settings()
+    parsed = FoodQuery(
+        raw_query="Chicken Biryani from Meghana Foods",
+        intent=QueryIntent.SPECIFIC_DISH,
+        restaurant_name="Meghana Foods",
+        items=[RequestedItem(name="Chicken Biryani", quantity=1)],
+    )
 
-    async def swiggy_fetch(
-        p: Platform, q: FoodQuery, explicit_id: str | None, hint: str | None
+    async def _worker(
+        *,
+        platform: Platform,
+        platform_name: str,
+        parsed_query: FoodQuery,
+        address_hint: str | None,
+        llm: object,
+        settings: BhookhSettings,
+        explicit_address_id: str | None = None,
     ) -> PlatformWorkerOutput:
-        del p, q, explicit_id, hint
-        return PlatformWorkerOutput(
-            resolved_address=_resolved(Platform.SWIGGY),
-            primary_quote=_quote(
-                Platform.SWIGGY,
-                "Meghana Foods",
-                "348.00",
-                cart_url="https://www.swiggy.com/checkout",
-            ),
-        )
-
-    async def zomato_fetch(
-        p: Platform, q: FoodQuery, explicit_id: str | None, hint: str | None
-    ) -> PlatformWorkerOutput:
-        del p, q, explicit_id, hint
+        if platform is Platform.SWIGGY:
+            return PlatformWorkerOutput(
+                resolved_address=_resolved(Platform.SWIGGY),
+                primary_quote=_quote(
+                    Platform.SWIGGY,
+                    "Meghana Foods",
+                    "348.00",
+                    cart_url="https://www.swiggy.com/checkout",
+                ),
+            )
         return PlatformWorkerOutput(
             resolved_address=_resolved(Platform.ZOMATO),
             primary_quote=_quote(
@@ -623,12 +701,18 @@ async def test_cart_urls_propagate_for_both_platforms_in_specific_dish_compariso
             ),
         )
 
-    res = await run_comparison(
-        "Chicken Biryani from Meghana Foods",
-        query_parser=parser,
-        swiggy_fetcher=swiggy_fetch,
-        zomato_fetcher=zomato_fetch,
-    )
+    with (
+        patch("bhookh.agent.nodes.build_default_model", return_value=_fake_parser_model(parsed)),
+        patch("bhookh.agent.nodes._run_live_platform_worker", side_effect=_worker),
+    ):
+        res = await run_comparison(
+            "Chicken Biryani from Meghana Foods",
+            swiggy_address_id=None,
+            zomato_address_id=None,
+            address_hint_override=None,
+            model_name=settings.model,
+            settings=settings,
+        )
 
     comp = res.comparisons[0]
     assert comp.swiggy.cart_url == "https://www.swiggy.com/checkout"
@@ -637,38 +721,40 @@ async def test_cart_urls_propagate_for_both_platforms_in_specific_dish_compariso
 
 @pytest.mark.asyncio
 async def test_cart_urls_handle_single_platform_and_craving_discovery_gracefully() -> None:
-    async def parser(raw: str) -> FoodQuery:
-        return FoodQuery(
-            raw_query=raw,
-            intent=QueryIntent.CRAVING_DISCOVERY,
-            items=[RequestedItem(name="Biryani")],
-        )
+    settings = _test_settings()
+    parsed = FoodQuery(
+        raw_query="biryani",
+        intent=QueryIntent.CRAVING_DISCOVERY,
+        items=[RequestedItem(name="Biryani")],
+    )
 
-    async def swiggy_fetch(
-        p: Platform, q: FoodQuery, explicit_id: str | None, hint: str | None
+    async def _worker(
+        *,
+        platform: Platform,
+        platform_name: str,
+        parsed_query: FoodQuery,
+        address_hint: str | None,
+        llm: object,
+        settings: BhookhSettings,
+        explicit_address_id: str | None = None,
     ) -> PlatformWorkerOutput:
-        del p, q, explicit_id, hint
-        return PlatformWorkerOutput(
-            candidates=[
-                _quote(
-                    Platform.SWIGGY,
-                    "Paradise Biryani",
-                    "310.00",
-                    cart_url="https://www.swiggy.com/checkout",
-                ),
-                _quote(
-                    Platform.SWIGGY,
-                    "Swiggy Only Spot",
-                    "295.00",
-                    cart_url="https://www.swiggy.com/checkout?r=only",
-                ),
-            ]
-        )
-
-    async def zomato_fetch(
-        p: Platform, q: FoodQuery, explicit_id: str | None, hint: str | None
-    ) -> PlatformWorkerOutput:
-        del p, q, explicit_id, hint
+        if platform is Platform.SWIGGY:
+            return PlatformWorkerOutput(
+                candidates=[
+                    _quote(
+                        Platform.SWIGGY,
+                        "Paradise Biryani",
+                        "310.00",
+                        cart_url="https://www.swiggy.com/checkout",
+                    ),
+                    _quote(
+                        Platform.SWIGGY,
+                        "Swiggy Only Spot",
+                        "295.00",
+                        cart_url="https://www.swiggy.com/checkout?r=only",
+                    ),
+                ]
+            )
         return PlatformWorkerOutput(
             candidates=[
                 _quote(
@@ -680,12 +766,18 @@ async def test_cart_urls_handle_single_platform_and_craving_discovery_gracefully
             ]
         )
 
-    res = await run_comparison(
-        "biryani",
-        query_parser=parser,
-        swiggy_fetcher=swiggy_fetch,
-        zomato_fetcher=zomato_fetch,
-    )
+    with (
+        patch("bhookh.agent.nodes.build_default_model", return_value=_fake_parser_model(parsed)),
+        patch("bhookh.agent.nodes._run_live_platform_worker", side_effect=_worker),
+    ):
+        res = await run_comparison(
+            "biryani",
+            swiggy_address_id=None,
+            zomato_address_id=None,
+            address_hint_override=None,
+            model_name=settings.model,
+            settings=settings,
+        )
 
     assert len(res.comparisons) == 2
     assert res.comparisons[0].swiggy.cart_url == "https://www.swiggy.com/checkout"
@@ -711,35 +803,43 @@ async def test_wrapped_http_429_rate_limit_isolates_fault_and_surfaces_clear_mes
     assert "Rate limited" in quote.status_reason
     assert "TaskGroup" not in quote.status_reason
 
-    async def parser(raw: str) -> FoodQuery:
-        return FoodQuery(
-            raw_query=raw,
-            intent=QueryIntent.SPECIFIC_DISH,
-            restaurant_name="Meghana Foods",
-            items=[RequestedItem(name="Chicken Biryani")],
-        )
+    settings = _test_settings()
+    parsed = FoodQuery(
+        raw_query="Chicken Biryani from Meghana Foods",
+        intent=QueryIntent.SPECIFIC_DISH,
+        restaurant_name="Meghana Foods",
+        items=[RequestedItem(name="Chicken Biryani")],
+    )
 
-    async def swiggy_rate_limited(
-        p: Platform, q: FoodQuery, explicit_id: str | None, hint: str | None
+    async def _worker(
+        *,
+        platform: Platform,
+        platform_name: str,
+        parsed_query: FoodQuery,
+        address_hint: str | None,
+        llm: object,
+        settings: BhookhSettings,
+        explicit_address_id: str | None = None,
     ) -> PlatformWorkerOutput:
-        del p, q, explicit_id, hint
-        raise rate_limit_group
-
-    async def zomato_ok(
-        p: Platform, q: FoodQuery, explicit_id: str | None, hint: str | None
-    ) -> PlatformWorkerOutput:
-        del p, q, explicit_id, hint
+        if platform is Platform.SWIGGY:
+            raise rate_limit_group
         return PlatformWorkerOutput(
             resolved_address=_resolved(Platform.ZOMATO),
             primary_quote=_quote(Platform.ZOMATO, "Meghana Foods", "350.00"),
         )
 
-    res = await run_comparison(
-        "Chicken Biryani from Meghana Foods",
-        query_parser=parser,
-        swiggy_fetcher=swiggy_rate_limited,
-        zomato_fetcher=zomato_ok,
-    )
+    with (
+        patch("bhookh.agent.nodes.build_default_model", return_value=_fake_parser_model(parsed)),
+        patch("bhookh.agent.nodes._run_live_platform_worker", side_effect=_worker),
+    ):
+        res = await run_comparison(
+            "Chicken Biryani from Meghana Foods",
+            swiggy_address_id=None,
+            zomato_address_id=None,
+            address_hint_override=None,
+            model_name=settings.model,
+            settings=settings,
+        )
 
     comp = res.comparisons[0]
     assert comp.zomato.status is PlatformQuoteStatus.AVAILABLE
@@ -867,7 +967,10 @@ def test_build_default_model_omits_temperature() -> None:
     fake_model = MagicMock()
     settings_with_key = BhookhSettings(model="google_genai:gemini-2.5-flash", google_api_key="test")
     with patch("bhookh.agent.nodes.init_chat_model", return_value=fake_model) as mock_init:
-        model = build_default_model(settings=settings_with_key)
+        model = build_default_model(
+            model_name=settings_with_key.model,
+            settings=settings_with_key,
+        )
     assert model is fake_model
     mock_init.assert_called_once_with(
         "google_genai:gemini-2.5-flash",
@@ -876,7 +979,10 @@ def test_build_default_model_omits_temperature() -> None:
 
     settings_no_key = BhookhSettings(model="openai:gpt-4o-mini", openai_api_key=None)
     with patch("bhookh.agent.nodes.init_chat_model", return_value=fake_model) as mock_init:
-        model = build_default_model(settings=settings_no_key)
+        model = build_default_model(
+            model_name=settings_no_key.model,
+            settings=settings_no_key,
+        )
     assert model is fake_model
     mock_init.assert_called_once_with("openai:gpt-4o-mini")
 
@@ -977,7 +1083,7 @@ async def test_run_live_platform_worker_applies_deterministic_swiggy_checkout_fa
     expected_cart_url: str | None,
 ) -> None:
     @asynccontextmanager
-    async def _fake_session(_platform: Platform, settings: BhookhSettings | None = None):
+    async def _fake_session(_platform: Platform, settings: BhookhSettings):
         del settings
         yield MagicMock()
 
@@ -1002,13 +1108,9 @@ async def test_run_live_platform_worker_applies_deterministic_swiggy_checkout_fa
     async def _fake_load_tools(
         _platform: Platform,
         _session: object,
-        *,
-        apply_worker_overrides: bool = False,
-        cart_snapshot: CartSnapshot | None = None,
+        cart_snapshot: CartSnapshot,
     ) -> list[object]:
-        del apply_worker_overrides
-        if cart_snapshot is not None:
-            cart_snapshot.cart_id = cart_id
+        cart_snapshot.cart_id = cart_id
         return []
 
     fake_agent = MagicMock()
@@ -1029,7 +1131,7 @@ async def test_run_live_platform_worker_applies_deterministic_swiggy_checkout_fa
             explicit_address_id=None,
             address_hint="Home",
             llm=MagicMock(),
-            settings=None,
+            settings=_test_settings(),
         )
 
     assert worker_out.primary_quote is not None
@@ -1039,61 +1141,65 @@ async def test_run_live_platform_worker_applies_deterministic_swiggy_checkout_fa
 @pytest.mark.asyncio
 async def test_per_platform_address_ids_precedence_and_partial_selection() -> None:
     """Explicit per-platform IDs, custom hint override, in-query hint, and partial selection follow strict precedence."""
+    settings = _test_settings()
     seen: dict[Platform, tuple[str | None, str | None]] = {}
+    parsed = FoodQuery(
+        raw_query="Chicken Biryani from Meghana Foods to InQueryHint",
+        intent=QueryIntent.SPECIFIC_DISH,
+        restaurant_name="Meghana Foods",
+        items=[RequestedItem(name="Chicken Biryani")],
+        address_hint="InQueryHint",
+    )
 
-    async def parser(raw: str) -> FoodQuery:
-        return FoodQuery(
-            raw_query=raw,
-            intent=QueryIntent.SPECIFIC_DISH,
-            restaurant_name="Meghana Foods",
-            items=[RequestedItem(name="Chicken Biryani")],
-            address_hint="InQueryHint",
-        )
-
-    async def swiggy_fetch(
-        p: Platform, q: FoodQuery, explicit_id: str | None, hint: str | None
+    async def _worker(
+        *,
+        platform: Platform,
+        platform_name: str,
+        parsed_query: FoodQuery,
+        address_hint: str | None,
+        llm: object,
+        settings: BhookhSettings,
+        explicit_address_id: str | None = None,
     ) -> PlatformWorkerOutput:
-        del q
-        seen[p] = (explicit_id, hint)
-        return PlatformWorkerOutput(
-            resolved_address=_resolved(
-                Platform.SWIGGY,
-                address_id=explicit_id or "sw-def",
-                label="Home",
-                display_name="Home — Prestige Shantiniketan",
-                badge="shantiniketan-4k",
-                used_default=explicit_id is None,
-            ),
-            primary_quote=_quote(Platform.SWIGGY, "Meghana Foods", "340.00"),
-        )
-
-    async def zomato_fetch(
-        p: Platform, q: FoodQuery, explicit_id: str | None, hint: str | None
-    ) -> PlatformWorkerOutput:
-        del q
-        seen[p] = (explicit_id, hint)
+        del platform_name, parsed_query, llm, settings
+        seen[platform] = (explicit_address_id, address_hint)
+        if platform is Platform.SWIGGY:
+            return PlatformWorkerOutput(
+                resolved_address=_resolved(
+                    Platform.SWIGGY,
+                    address_id=explicit_address_id or "sw-def",
+                    label="Home",
+                    display_name="Home — Prestige Shantiniketan",
+                    badge="shantiniketan-4k",
+                    used_default=explicit_address_id is None,
+                ),
+                primary_quote=_quote(Platform.SWIGGY, "Meghana Foods", "340.00"),
+            )
         return PlatformWorkerOutput(
             resolved_address=_resolved(
                 Platform.ZOMATO,
-                address_id=explicit_id or "zm-def",
+                address_id=explicit_address_id or "zm-def",
                 label="Work",
                 display_name="Work — Embassy TechVillage",
                 badge="techvillage-7m",
-                used_default=explicit_id is None,
+                used_default=explicit_address_id is None,
             ),
             primary_quote=_quote(Platform.ZOMATO, "Meghana Foods", "360.00"),
         )
 
-    # Partial selection: Swiggy explicit ID, Zomato None, no custom hint -> Zomato gets in-query hint
-    res = await run_comparison(
-        "Chicken Biryani from Meghana Foods to InQueryHint",
-        swiggy_address_id="sw-explicit-1",
-        zomato_address_id=None,
-        address_hint_override=None,
-        query_parser=parser,
-        swiggy_fetcher=swiggy_fetch,
-        zomato_fetcher=zomato_fetch,
-    )
+    with (
+        patch("bhookh.agent.nodes.build_default_model", return_value=_fake_parser_model(parsed)),
+        patch("bhookh.agent.nodes._run_live_platform_worker", side_effect=_worker),
+    ):
+        # Partial selection: Swiggy explicit ID, Zomato None, no custom hint -> Zomato gets in-query hint
+        res = await run_comparison(
+            "Chicken Biryani from Meghana Foods to InQueryHint",
+            swiggy_address_id="sw-explicit-1",
+            zomato_address_id=None,
+            address_hint_override=None,
+            model_name=settings.model,
+            settings=settings,
+        )
     assert seen[Platform.SWIGGY] == ("sw-explicit-1", "InQueryHint")
     assert seen[Platform.ZOMATO] == (None, "InQueryHint")
     assert res.resolved_addresses[Platform.SWIGGY].address_id == "sw-explicit-1"
@@ -1102,15 +1208,18 @@ async def test_per_platform_address_ids_precedence_and_partial_selection() -> No
 
     # Custom hint override beats in-query hint
     seen.clear()
-    await run_comparison(
-        "Chicken Biryani from Meghana Foods to InQueryHint",
-        swiggy_address_id="sw-explicit-1",
-        zomato_address_id="zm-explicit-2",
-        address_hint_override="CustomHint",
-        query_parser=parser,
-        swiggy_fetcher=swiggy_fetch,
-        zomato_fetcher=zomato_fetch,
-    )
+    with (
+        patch("bhookh.agent.nodes.build_default_model", return_value=_fake_parser_model(parsed)),
+        patch("bhookh.agent.nodes._run_live_platform_worker", side_effect=_worker),
+    ):
+        await run_comparison(
+            "Chicken Biryani from Meghana Foods to InQueryHint",
+            swiggy_address_id="sw-explicit-1",
+            zomato_address_id="zm-explicit-2",
+            address_hint_override="CustomHint",
+            model_name=settings.model,
+            settings=settings,
+        )
     assert seen[Platform.SWIGGY] == ("sw-explicit-1", "CustomHint")
     assert seen[Platform.ZOMATO] == ("zm-explicit-2", "CustomHint")
 
@@ -1118,9 +1227,10 @@ async def test_per_platform_address_ids_precedence_and_partial_selection() -> No
 @pytest.mark.asyncio
 async def test_live_worker_stale_explicit_id_fails_fast_and_preserves_fallback_warning() -> None:
     """Live worker fails fast on stale explicit ID and surfaces hint fallback warning on ResolvedAddress."""
+    settings = _test_settings()
 
     @asynccontextmanager
-    async def _fake_session(_platform: Platform, settings: BhookhSettings | None = None):
+    async def _fake_session(_platform: Platform, settings: BhookhSettings):
         del settings
         yield MagicMock()
 
@@ -1156,7 +1266,7 @@ async def test_live_worker_stale_explicit_id_fails_fast_and_preserves_fallback_w
             explicit_address_id="deleted-id-999",
             address_hint="Home",
             llm=MagicMock(),
-            settings=None,
+            settings=settings,
         )
 
     assert stale_out.address_clarification is not None
@@ -1187,7 +1297,7 @@ async def test_live_worker_stale_explicit_id_fails_fast_and_preserves_fallback_w
             explicit_address_id=None,
             address_hint="Nonexistent Villa",
             llm=MagicMock(),
-            settings=None,
+            settings=settings,
         )
 
     assert fallback_out.resolved_address is not None
@@ -1200,32 +1310,34 @@ async def test_live_worker_stale_explicit_id_fails_fast_and_preserves_fallback_w
 @pytest.mark.asyncio
 async def test_stale_explicit_id_preserves_healthy_sibling_quote_in_graph() -> None:
     """Stale explicit ID on one platform surfaces clarification while preserving the sibling's quote."""
+    settings = _test_settings()
+    parsed = FoodQuery(
+        raw_query="Chicken Biryani from Meghana Foods",
+        intent=QueryIntent.SPECIFIC_DISH,
+        restaurant_name="Meghana Foods",
+        items=[RequestedItem(name="Chicken Biryani")],
+    )
 
-    async def parser(raw: str) -> FoodQuery:
-        return FoodQuery(
-            raw_query=raw,
-            intent=QueryIntent.SPECIFIC_DISH,
-            restaurant_name="Meghana Foods",
-            items=[RequestedItem(name="Chicken Biryani")],
-        )
-
-    async def swiggy_stale(
-        p: Platform, q: FoodQuery, explicit_id: str | None, hint: str | None
+    async def _worker(
+        *,
+        platform: Platform,
+        platform_name: str,
+        parsed_query: FoodQuery,
+        address_hint: str | None,
+        llm: object,
+        settings: BhookhSettings,
+        explicit_address_id: str | None = None,
     ) -> PlatformWorkerOutput:
-        del p, q, hint
-        return PlatformWorkerOutput(
-            ambiguous_addresses=[],
-            address_clarification=(
-                f"Saved Swiggy Food address '{explicit_id}' no longer exists — please reselect."
-            ),
-            primary_quote=None,
-            candidates=[],
-        )
-
-    async def zomato_healthy(
-        p: Platform, q: FoodQuery, explicit_id: str | None, hint: str | None
-    ) -> PlatformWorkerOutput:
-        del p, q, explicit_id, hint
+        del platform_name, parsed_query, address_hint, llm, settings
+        if platform is Platform.SWIGGY:
+            return PlatformWorkerOutput(
+                ambiguous_addresses=[],
+                address_clarification=(
+                    f"Saved Swiggy Food address '{explicit_address_id}' no longer exists — please reselect."
+                ),
+                primary_quote=None,
+                candidates=[],
+            )
         return PlatformWorkerOutput(
             resolved_address=_resolved(
                 Platform.ZOMATO,
@@ -1238,14 +1350,18 @@ async def test_stale_explicit_id_preserves_healthy_sibling_quote_in_graph() -> N
             primary_quote=_quote(Platform.ZOMATO, "Meghana Foods", "350.00"),
         )
 
-    res = await run_comparison(
-        "Chicken Biryani from Meghana Foods",
-        swiggy_address_id="deleted-999",
-        zomato_address_id=None,
-        query_parser=parser,
-        swiggy_fetcher=swiggy_stale,
-        zomato_fetcher=zomato_healthy,
-    )
+    with (
+        patch("bhookh.agent.nodes.build_default_model", return_value=_fake_parser_model(parsed)),
+        patch("bhookh.agent.nodes._run_live_platform_worker", side_effect=_worker),
+    ):
+        res = await run_comparison(
+            "Chicken Biryani from Meghana Foods",
+            swiggy_address_id="deleted-999",
+            zomato_address_id=None,
+            address_hint_override=None,
+            model_name=settings.model,
+            settings=settings,
+        )
 
     assert res.clarification_needed is True
     assert res.clarification_question is not None

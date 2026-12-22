@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import html
 import socket
-from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlparse
 
@@ -87,15 +86,13 @@ def find_free_loopback_port() -> int:
 class LoopbackCallbackServer:
     """Minimal asyncio HTTP server listening on ``127.0.0.1`` for an OAuth callback."""
 
-    def __init__(self, port: int | None = None, path: str = CALLBACK_PATH) -> None:
+    def __init__(self, port: int | None = None) -> None:
         """Initialize the loopback callback server.
 
         Args:
             port: Optional fixed loopback port; if ``None``, picks an ephemeral free port.
-            path: Callback URL path to accept (default ``/callback``).
         """
         self._port = port if port is not None else find_free_loopback_port()
-        self._path = path
         self._server: asyncio.Server | None = None
         self._future: asyncio.Future[CallbackResult] | None = None
 
@@ -115,7 +112,7 @@ class LoopbackCallbackServer:
         Returns:
             Formatted ``http://127.0.0.1:<port>/callback`` URI.
         """
-        return f"http://{CALLBACK_HOST}:{self._port}{self._path}"
+        return f"http://{CALLBACK_HOST}:{self._port}{CALLBACK_PATH}"
 
     async def start(self) -> None:
         """Start listening for the OAuth callback on ``127.0.0.1``."""
@@ -193,7 +190,7 @@ class LoopbackCallbackServer:
 
             target = parts[1]
             parsed = urlparse(target)
-            if parsed.path != self._path:
+            if parsed.path != CALLBACK_PATH:
                 await self._send_response(writer, 404, "Not Found")
                 return
 
@@ -251,19 +248,14 @@ class LoopbackCallbackServer:
         await writer.drain()
 
 
-async def prompt_manual_callback(
-    prompt_fn: Callable[[str], str] = input,
-) -> CallbackResult:
+async def prompt_manual_callback() -> CallbackResult:
     """Prompt the user to paste the final OAuth redirect URL from their browser.
-
-    Args:
-        prompt_fn: Blocking input function (injectable for testing).
 
     Returns:
         Parsed ``CallbackResult`` extracted from the pasted redirect URL.
     """
     pasted = await asyncio.to_thread(
-        prompt_fn,
+        input,
         "Paste the full redirect URL from your browser address bar: ",
     )
     return parse_redirect_url(pasted)
