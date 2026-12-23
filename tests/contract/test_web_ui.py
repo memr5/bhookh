@@ -85,7 +85,8 @@ def test_manifest_and_bowl_smile_png_icons() -> None:
 
 def test_service_worker_bumps_cache_and_keeps_api_network_only() -> None:
     sw = _read_static("sw.js")
-    assert 'CACHE_NAME = "bhookh-shell-v4"' in sw
+    assert 'CACHE_NAME = "bhookh-shell-v5"' in sw
+    assert "bhookh-shell-v4" not in sw
     assert "bhookh-shell-v3" not in sw
     assert "bhookh-shell-v2" not in sw
     assert "bhookh-shell-v1" not in sw
@@ -255,9 +256,116 @@ def test_app_js_supports_live_race_receipt_sorting_and_accounts() -> None:
     ):
         assert field in js
 
-    # US4 Delivery & Accounts align action
-    assert "Align both" in js
+    # US4 Delivery & Accounts status check ("Align both" removed in 014-address-identity)
+    assert "Align both" not in js
     assert "Check status" in combined
+
+
+def test_address_identity_html_contract() -> None:
+    """Verify #address-sheet and #clarification-card markup for 014-address-identity."""
+    html = _read_static("index.html")
+
+    # Removed broken "Align both" card and single shared default button
+    assert 'id="sheet-align-card"' not in html
+    assert 'id="use-default-address"' not in html
+
+    # Done footer button so users can pair Swiggy & Zomato in one sheet visit
+    assert 'id="address-sheet-done"' in html
+    assert 'data-close-sheet="address-sheet"' in html
+
+    # Custom address form helper text mentions badges
+    assert "badge" in html.lower()
+    assert "shantiniketan-4k" in html
+
+    # Interactive ambiguity candidate picker mount inside #clarification-card
+    assert 'id="clarification-candidates"' in html
+
+
+def test_address_identity_js_storage_and_selection_contract() -> None:
+    """Verify v2 storage, strict address_id matching, mutually clear modes, and API payload."""
+    js = _read_static("app.js")
+
+    # Clean-break v2 storage key (no v1 key)
+    assert '"bhookh.selected_addresses.v2"' in js
+    assert "bhookh.selected_address.v1" not in js
+    assert "sheet-align-card" not in js
+
+    # Per-platform radio groups and strict address_id matching
+    status_body = _extract_js_function_body(js, "renderStatus")
+    assert 'role: "radiogroup"' in status_body
+    assert 'role: "radio"' in status_body
+    assert '"aria-checked"' in status_body
+    assert "a.address_id" in status_body
+    assert "has_native_id === false" in status_body or "has_native_id !== false" in status_body
+    assert "address-badge" in status_body
+    # Clicking a saved address or platform default must NOT close the sheet and must restore radio focus
+    assert "closeDialogs()" not in status_body
+    assert "activeRadio.focus()" in status_body
+
+    # Submitting custom selector clears explicit swiggy/zomato IDs and sets hint
+    init_body = _extract_js_function_body(js, "init")
+    assert "swiggy: null" in init_body
+    assert "zomato: null" in init_body
+    assert "hint:" in init_body
+
+    # Header pill lookup strictly by (platform, address_id)
+    header_body = _extract_js_function_body(js, "updateHeaderAddress")
+    assert "Custom:" in header_body
+    assert "Platform default" in header_body
+    assert "Swiggy:" in header_body
+    assert "Zomato:" in header_body
+
+    # POST /api/compare payload uses addresses {swiggy, zomato} + address_hint and runKey includes state.addresses
+    compare_body = _extract_js_function_body(js, "runComparison")
+    assert "JSON.stringify(state.addresses)" in compare_body
+    assert "addresses:" in compare_body
+    assert "address_hint:" in compare_body
+    assert "\n        address:" not in compare_body
+
+
+def test_address_identity_results_warnings_and_ambiguity_picker_contract() -> None:
+    """Verify two-platform resolved bar, surfaced warnings, mismatch suppression, and ambiguity picker."""
+    js = _read_static("app.js")
+
+    # Clean break: resolved_address_label is removed
+    assert "resolved_address_label" not in js
+
+    # Two-platform resolved bar with badges, default marker, and inline warnings
+    results_body = _extract_js_function_body(js, "renderResults")
+    assert "resolved_addresses" in results_body
+    assert "ambiguous_addresses" in results_body
+
+    resolved_body = _extract_js_function_body(js, "renderResolvedAddressBar")
+    assert "used_default" in resolved_body
+    assert "warning" in resolved_body
+    assert "badge" in resolved_body
+
+    # Mismatch banner suppressed when both platforms have explicit IDs
+    mismatch_body = _extract_js_function_body(js, "detectAddressMismatch")
+    assert "state.addresses.swiggy && state.addresses.zomato" in mismatch_body
+
+    # Interactive ambiguity candidate picker inside #clarification-card
+    picker_body = _extract_js_function_body(js, "renderAmbiguousCandidates")
+    assert "clarification-candidates" in picker_body
+    assert "address_id" in picker_body
+    assert "hint: null" in picker_body
+    assert "has_native_id" in picker_body
+    assert "runComparison(" in picker_body
+
+
+def test_address_identity_css_contract() -> None:
+    """Verify styles for badge pills, radio groups, resolution warnings, and ambiguity cards."""
+    css = _read_static("styles.css")
+    assert ".align-card" not in css
+    for selector in (
+        ".address-badge",
+        ".address-platform-group",
+        ".address-option.is-disabled",
+        ".resolved-address-warning",
+        ".clarification-candidates",
+        ".ambiguity-candidate-btn",
+    ):
+        assert selector in css, f"Missing CSS selector {selector}"
 
 
 def test_styles_css_themes_accessibility_and_toast_z_index() -> None:

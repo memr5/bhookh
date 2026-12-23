@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from typing import Any
@@ -9,7 +10,7 @@ from typing import Any
 from mcp import ClientSession
 from pydantic import BaseModel, Field
 
-from bhookh.auth.models import Platform
+from bhookh.auth.models import Platform, compute_address_badge
 from bhookh.mcp.policy import is_tool_allowed
 from bhookh.models.comparison import DeliveryLocation
 
@@ -111,13 +112,19 @@ class AddressSelectionResult(BaseModel):
     """Canonical outcome returned by :func:`resolve_delivery_location`.
 
     Attributes:
-        selected: Unambiguously resolved delivery address, or ``None`` if missing or ambiguous.
+        selected: Unambiguously resolved delivery address, or ``None`` if empty,
+            stale explicit ID, or ambiguous.
         ambiguous_candidates: Matching candidate addresses when ``address_hint`` matched 2+ entries.
-        warning: Human-readable fallback, missing-address, or disambiguation message.
+        used_default: ``True`` when resolved via platform default (either no selector
+            given or unmatched hint fallback).
+        stale_address_id: ``True`` when explicit ``address_id`` matched no valid native-ID address.
+        warning: Human-readable fallback, stale-ID, missing-address, or disambiguation message.
     """
 
     selected: DeliveryLocation | None = None
     ambiguous_candidates: list[DeliveryLocation] = Field(default_factory=list)
+    used_default: bool = False
+    stale_address_id: bool = False
     warning: str | None = None
 
 
@@ -184,29 +191,140 @@ def extract_building_or_society(formatted_address: str) -> str | None:
     return chosen
 
 
+def _make_missing_native_id_placeholder(
+    platform: Platform,
+    label: str,
+    formatted_address: str,
+) -> str:
+    """Create a deterministic, non-positional placeholder ID when a payload omits native ID.
+
+    Args:
+        platform: Platform owning the address record.
+        label: Address label.
+        formatted_address: Full street address string.
+
+    Returns:
+        Deterministic placeholder identifier (never list-order dependent).
+    """
+    raw = f"{platform.value}|{label.strip().lower()}|{formatted_address.strip().lower()}".encode()
+    digest = hashlib.blake2s(raw, digest_size=6).hexdigest()
+    return f"missing-{digest}"
+
+
+def _extract_distinguishing_segment(loc: DeliveryLocation) -> str | None:
+    """Extract a leading unit/street segment distinct from ``building_or_society``.
+
+    Args:
+        loc: Saved delivery location.
+
+    Returns:
+        Leading distinguishing segment, or ``None`` if none is available.
+    """
+    if not loc.formatted_address.strip():
+        return None
+    segments = [seg.strip() for seg in loc.formatted_address.split(",") if seg.strip()]
+    if not segments:
+        return None
+    first = segments[0]
+    if loc.building_or_society and first.lower() == loc.building_or_society.lower():
+        return None
+    return first
+
+
+def _finalize_platform_locations(
+    locations: list[DeliveryLocation],
+    *,
+    has_explicit_default: bool,
+) -> list[DeliveryLocation]:
+    """Apply default fallback, badge collision widening, and unique ``display_name`` pass.
+
+    All transformations are deterministic and invariant to list ordering.
+
+    Args:
+        locations: Parsed ``DeliveryLocation`` objects for a single platform.
+        has_explicit_default: Whether the platform payload explicitly marked a default address.
+
+    Returns:
+        Finalized list of ``DeliveryLocation`` objects with unique badges and display names.
+    """
+    if not locations:
+        return locations
+
+    result = list(locations)
+    if not has_explicit_default:
+        default_idx = next((i for i, loc in enumerate(result) if loc.has_native_id), 0)
+        result[default_idx] = result[default_idx].model_copy(update={"is_default": True})
+
+    # 1. Order-independent badge collision widening to 4-char hash
+    badge_groups: dict[str, list[int]] = {}
+    for idx, loc in enumerate(result):
+        badge_groups.setdefault(loc.badge, []).append(idx)
+
+    for indices in badge_groups.values():
+        if len(indices) >= 2:
+            for idx in indices:
+                loc = result[idx]
+                widened = compute_address_badge(
+                    loc.platform,
+                    loc.address_id,
+                    loc.building_or_society,
+                    loc.label,
+                    hash_len=4,
+                )
+                result[idx] = loc.model_copy(update={"badge": widened})
+
+    # 2. Order-independent platform-unique display_name disambiguation
+    name_groups: dict[str, list[int]] = {}
+    for idx, loc in enumerate(result):
+        name_groups.setdefault(loc.display_name.lower(), []).append(idx)
+
+    for indices in name_groups.values():
+        if len(indices) < 2:
+            continue
+        segments = {idx: _extract_distinguishing_segment(result[idx]) for idx in indices}
+        non_empty_segs = [seg.lower() for seg in segments.values() if seg]
+        all_distinct_segs = len(non_empty_segs) == len(indices) and len(set(non_empty_segs)) == len(
+            indices
+        )
+        for idx in indices:
+            loc = result[idx]
+            if all_distinct_segs and segments[idx]:
+                disambiguated = f"{loc.display_name} ({segments[idx]})"
+            else:
+                disambiguated = f"{loc.display_name} ({loc.badge})"
+            result[idx] = loc.model_copy(update={"display_name": disambiguated})
+
+    return result
+
+
 def resolve_delivery_location(
     locations: list[DeliveryLocation],
+    *,
+    address_id: str | None = None,
     address_hint: str | None = None,
 ) -> AddressSelectionResult:
-    """Resolve a target delivery location with ambiguity detection.
+    """Resolve a target delivery location with strict precedence and zero silent stale-ID fallbacks.
 
-    Precedence when ``address_hint`` is provided:
-    1. Exact ``address_id`` match.
-    2. Exact ``display_name`` or exact ``building_or_society`` match.
-    3. Substring ``building_or_society`` match.
-    4. Exact ``label`` match.
-    5. Substring ``label``, ``display_name``, or ``formatted_address`` match.
-
-    Whenever an explicit ``address_hint`` matches 2 or more distinct saved
-    addresses at the winning tier, returns ``selected=None`` with
-    ``ambiguous_candidates`` populated instead of silently picking the first one.
+    Resolution rules:
+    1. Empty list -> ``selected=None`` with warning.
+    2. Explicit ``address_id`` (native ID or short badge, requiring ``has_native_id=True``):
+       exact match returns ``used_default=False``; no match returns ``stale_address_id=True``
+       without falling back to default or ``address_hint``.
+    3. Free-text ``address_hint`` evaluated in 5 deterministic tiers:
+       (1) exact badge or address_id, (2) exact display_name or building_or_society,
+       (3) substring building_or_society, (4) exact label,
+       (5) substring label, display_name, or formatted_address.
+       2+ matches at the winning tier returns ``ambiguous_candidates``; 0 matches falls
+       back to platform default with ``used_default=True`` and a surfaced warning.
+    4. Neither provided -> platform default with ``used_default=True``.
 
     Args:
         locations: Saved delivery addresses retrieved from a platform.
-        address_hint: Optional label, building/society name, street substring, or ID.
+        address_id: Optional explicit native address ID or short badge.
+        address_hint: Optional free-text label, building/society name, street substring, or badge.
 
     Returns:
-        ``AddressSelectionResult`` describing the selected address, ambiguity, or fallback.
+        ``AddressSelectionResult`` describing the resolved location, ambiguity, stale ID, or fallback.
     """
     if not locations:
         return AddressSelectionResult(
@@ -214,15 +332,47 @@ def resolve_delivery_location(
             warning="No saved delivery addresses found. Please add a delivery address in the app first.",
         )
 
+    valid_locations = [loc for loc in locations if loc.has_native_id]
+    platform_label = "Swiggy Food" if locations[0].platform is Platform.SWIGGY else "Zomato"
+
+    if address_id and address_id.strip():
+        cleaned_id = address_id.strip()
+        cleaned_lower = cleaned_id.lower()
+        exact_match = next(
+            (
+                loc
+                for loc in valid_locations
+                if loc.address_id.strip() == cleaned_id or loc.badge.lower() == cleaned_lower
+            ),
+            None,
+        )
+        if exact_match is not None:
+            return AddressSelectionResult(selected=exact_match, used_default=False)
+        return AddressSelectionResult(
+            selected=None,
+            used_default=False,
+            stale_address_id=True,
+            warning=f"Saved {platform_label} address '{cleaned_id}' no longer exists — please reselect.",
+        )
+
     if not address_hint or not address_hint.strip():
-        default_loc = next((loc for loc in locations if loc.is_default), locations[0])
-        return AddressSelectionResult(selected=default_loc)
+        if not valid_locations:
+            return AddressSelectionResult(
+                selected=None,
+                warning=f"No saved {platform_label} addresses with a valid native ID were found.",
+            )
+        default_loc = next((loc for loc in valid_locations if loc.is_default), valid_locations[0])
+        return AddressSelectionResult(selected=default_loc, used_default=True)
 
     cleaned_hint = address_hint.strip()
     needle = cleaned_hint.lower()
 
     tiers: list[list[DeliveryLocation]] = [
-        [loc for loc in locations if loc.address_id.strip().lower() == needle],
+        [
+            loc
+            for loc in locations
+            if loc.badge.strip().lower() == needle or loc.address_id.strip().lower() == needle
+        ],
         [
             loc
             for loc in locations
@@ -246,22 +396,41 @@ def resolve_delivery_location(
 
     for matches in tiers:
         if len(matches) == 1:
-            return AddressSelectionResult(selected=matches[0])
+            chosen = matches[0]
+            if not chosen.has_native_id:
+                return AddressSelectionResult(
+                    selected=None,
+                    warning=(
+                        f"Matched {platform_label} address '{chosen.display_name}' lacks a valid "
+                        "native platform ID and cannot be used for delivery lookup."
+                    ),
+                )
+            return AddressSelectionResult(selected=chosen, used_default=False)
         if len(matches) >= 2:
-            choices = ", ".join(loc.display_name for loc in matches)
+            choices = ", ".join(f"{loc.badge}: {loc.display_name}" for loc in matches)
             return AddressSelectionResult(
                 selected=None,
                 ambiguous_candidates=matches,
                 warning=(
                     f"Multiple saved addresses match '{cleaned_hint}': {choices}. "
-                    "Please specify the building/society name or address ID."
+                    "Please specify a badge, building/society name, or address ID."
                 ),
             )
 
-    default_loc = next((loc for loc in locations if loc.is_default), locations[0])
+    if not valid_locations:
+        return AddressSelectionResult(
+            selected=None,
+            warning=f"No saved {platform_label} addresses with a valid native ID were found.",
+        )
+
+    default_loc = next((loc for loc in valid_locations if loc.is_default), valid_locations[0])
     return AddressSelectionResult(
         selected=default_loc,
-        warning=f"Address '{cleaned_hint}' not found; fell back to '{default_loc.display_name}'.",
+        used_default=True,
+        warning=(
+            f"Address '{cleaned_hint}' not found; fell back to "
+            f"'{default_loc.display_name}' ({default_loc.badge})."
+        ),
     )
 
 
@@ -393,8 +562,14 @@ def _parse_plain_text_locations(platform: Platform, text: str) -> list[DeliveryL
         idx = len(locations)
         category = (match.group("category") or "").strip()
         body = (match.group("body") or "").strip()
-        addr_id = (match.group("addr_id") or "").strip() or f"{platform.value}-{idx}"
+        raw_addr_id = (match.group("addr_id") or "").strip()
         label = category or f"Address {idx + 1}"
+        has_native_id = bool(raw_addr_id)
+        addr_id = (
+            raw_addr_id
+            if has_native_id
+            else _make_missing_native_id_placeholder(platform, label, body)
+        )
         locations.append(
             DeliveryLocation(
                 platform=platform,
@@ -402,7 +577,8 @@ def _parse_plain_text_locations(platform: Platform, text: str) -> list[DeliveryL
                 label=label,
                 formatted_address=body,
                 building_or_society=extract_building_or_society(body),
-                is_default=idx == 0,
+                has_native_id=has_native_id,
+                is_default=False,
             )
         )
     return locations
@@ -427,7 +603,7 @@ def _parse_page_result(
     payload, raw_text = _extract_payload(result)
     if payload is None:
         fallback_locs = _parse_plain_text_locations(platform, raw_text)
-        return fallback_locs, None, None, bool(fallback_locs)
+        return fallback_locs, None, None, False
 
     raw_items, pagination_dict, total_reported, default_address_id = _unwrap_envelope(payload)
     locations: list[DeliveryLocation] = []
@@ -438,16 +614,17 @@ def _parse_page_result(
             continue
         idx = index_offset + offset
         raw_id = item.get("id") or item.get("address_id") or item.get("addressId")
-        addr_id = (
-            str(raw_id).strip()
-            if raw_id is not None and str(raw_id).strip()
-            else f"{platform.value}-{idx}"
-        )
         label = _first_non_empty_str(item, _LABEL_KEYS) or f"Address {idx + 1}"
         formatted = _first_non_empty_str(item, _ADDRESS_TEXT_KEYS) or ""
+        has_native_id = raw_id is not None and bool(str(raw_id).strip())
+        addr_id = (
+            str(raw_id).strip()
+            if has_native_id
+            else _make_missing_native_id_placeholder(platform, label, formatted)
+        )
 
         if default_address_id is not None:
-            is_default = addr_id == default_address_id
+            is_default = has_native_id and addr_id == default_address_id
         else:
             is_default = bool(item.get("is_default") or item.get("default"))
 
@@ -461,6 +638,7 @@ def _parse_page_result(
                 label=label,
                 formatted_address=formatted,
                 building_or_society=extract_building_or_society(formatted),
+                has_native_id=has_native_id,
                 is_default=is_default,
             )
         )
@@ -479,12 +657,10 @@ def parse_locations_from_tool_result(
         result: Raw ``CallToolResult`` from the MCP server.
 
     Returns:
-        List of parsed ``DeliveryLocation`` records.
+        List of parsed ``DeliveryLocation`` records with unique badges and display names.
     """
     locations, _, _, has_explicit_default = _parse_page_result(platform, result)
-    if locations and not has_explicit_default:
-        locations[0] = locations[0].model_copy(update={"is_default": True})
-    return locations
+    return _finalize_platform_locations(locations, has_explicit_default=has_explicit_default)
 
 
 def _has_more_pages(pagination: dict[str, Any] | None, current_page: int) -> bool:
@@ -601,12 +777,14 @@ async def fetch_saved_addresses(
         if added == 0:
             break
 
-    if all_locations and not any_explicit_default:
-        all_locations[0] = all_locations[0].model_copy(update={"is_default": True})
+    finalized = _finalize_platform_locations(
+        all_locations,
+        has_explicit_default=any_explicit_default,
+    )
 
     return AddressFetchResult(
         tool_name=selected.name,
-        locations=all_locations,
+        locations=finalized,
         total_reported=total_reported,
         pages_fetched=pages_fetched,
     )

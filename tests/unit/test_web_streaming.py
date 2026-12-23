@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 from decimal import Decimal
 from typing import Any
 
-from bhookh.auth.models import Platform
+from bhookh.auth.models import DeliveryLocation, Platform
 from bhookh.models.comparison import (
     ComparisonResult,
     FoodQuery,
@@ -16,9 +16,15 @@ from bhookh.models.comparison import (
     PlatformQuoteStatus,
     QueryIntent,
     RequestedItem,
+    ResolvedAddress,
     RestaurantComparison,
 )
-from bhookh.web.models import CompareFilters, CompareRequest, ProgressStage
+from bhookh.web.models import (
+    CompareFilters,
+    CompareRequest,
+    PlatformAddressSelection,
+    ProgressStage,
+)
 from bhookh.web.streaming import compose_effective_query, stream_comparison
 
 
@@ -97,8 +103,31 @@ async def test_stream_comparison_emits_happy_path_stages_and_result() -> None:
     )
     swiggy = _sample_quote(Platform.SWIGGY, "365.50")
     zomato = _sample_quote(Platform.ZOMATO, "380.25")
+    sw_resolved = ResolvedAddress(
+        platform=Platform.SWIGGY,
+        address_id="987654321",
+        badge="shantiniketan-4k",
+        label="Friends and Family",
+        display_name="Friends and Family — Prestige Shantiniketan",
+        formatted_address="Flat 402, Prestige Shantiniketan, Whitefield",
+        used_default=False,
+    )
+    zm_resolved = ResolvedAddress(
+        platform=Platform.ZOMATO,
+        address_id="zm-55512",
+        badge="belmondo-7m",
+        label="Home",
+        display_name="Home — Lodha Belmondo",
+        formatted_address="Tower 3, Lodha Belmondo, Pune",
+        used_default=True,
+        warning="Address 'Prestige Shantiniketan' not found; fell back to 'Home — Lodha Belmondo' (belmondo-7m).",
+    )
     result = ComparisonResult(
         query=parsed,
+        resolved_addresses={
+            Platform.SWIGGY: sw_resolved,
+            Platform.ZOMATO: zm_resolved,
+        },
         comparisons=[
             RestaurantComparison(
                 canonical_restaurant_name="Meghana Foods",
@@ -117,12 +146,18 @@ async def test_stream_comparison_emits_happy_path_stages_and_result() -> None:
             {"synthesize": {"result": result}},
         ]
     )
-    request = CompareRequest(query="Chicken Biryani", address="Home")
+    request = CompareRequest(
+        query="Chicken Biryani",
+        addresses=PlatformAddressSelection(swiggy="987654321", zomato=None),
+        address_hint="Prestige Shantiniketan",
+    )
     events = [event async for event in stream_comparison(request, graph_builder=lambda: graph)]
 
     assert graph.received_state == {
         "raw_query": "Chicken Biryani",
-        "address_override": "Home",
+        "swiggy_address_id": "987654321",
+        "zomato_address_id": None,
+        "address_hint_override": "Prestige Shantiniketan",
     }
     stages = [e.stage for e in events]
     assert stages == [
@@ -138,7 +173,57 @@ async def test_stream_comparison_emits_happy_path_stages_and_result() -> None:
     assert events[2].platform_status is PlatformQuoteStatus.AVAILABLE
     assert events[-1].event == "result"
     assert events[-1].result == result
+    assert events[-1].result is not None
+    assert events[-1].result.resolved_addresses[Platform.SWIGGY].badge == "shantiniketan-4k"
+    assert events[-1].result.resolved_addresses[Platform.ZOMATO].warning is not None
     assert events[-1].retryable is False
+
+
+async def test_stream_comparison_serializes_ambiguous_addresses_in_result() -> None:
+    parsed = FoodQuery(
+        raw_query="Chicken Biryani",
+        intent=QueryIntent.SPECIFIC_DISH,
+        items=[RequestedItem(name="Chicken Biryani")],
+    )
+    cand_a = DeliveryLocation(
+        platform=Platform.SWIGGY,
+        address_id="sw-101",
+        label="Friends and Family",
+        formatted_address="Flat 402, Prestige Shantiniketan, Whitefield",
+        building_or_society="Prestige Shantiniketan",
+    )
+    cand_b = DeliveryLocation(
+        platform=Platform.SWIGGY,
+        address_id="sw-202",
+        label="Friends and Family",
+        formatted_address="Tower 3, Lodha Belmondo, Pune",
+        building_or_society="Lodha Belmondo",
+    )
+    result = ComparisonResult(
+        query=parsed,
+        ambiguous_addresses={Platform.SWIGGY: [cand_a, cand_b]},
+        clarification_needed=True,
+        clarification_question="Multiple Swiggy Food addresses match 'Friends and Family'.",
+    )
+    graph = _FakeGraph(
+        [
+            {"parse_query": {"parsed_query": parsed}},
+            {"synthesize": {"result": result}},
+        ]
+    )
+    request = CompareRequest(query="Chicken Biryani", address_hint="Friends and Family")
+    events = [event async for event in stream_comparison(request, graph_builder=lambda: graph)]
+
+    assert graph.received_state == {
+        "raw_query": "Chicken Biryani",
+        "swiggy_address_id": None,
+        "zomato_address_id": None,
+        "address_hint_override": "Friends and Family",
+    }
+    assert events[-1].event == "result"
+    assert events[-1].result is not None
+    assert len(events[-1].result.ambiguous_addresses[Platform.SWIGGY]) == 2
+    assert events[-1].result.ambiguous_addresses[Platform.SWIGGY][0].badge == cand_a.badge
 
 
 async def test_stream_comparison_order_attempt_skips_platform_checks() -> None:

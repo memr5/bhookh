@@ -10,14 +10,18 @@ from pydantic import ValidationError
 from bhookh.auth.models import Platform
 from bhookh.mcp.addresses import resolve_delivery_location
 from bhookh.models.comparison import (
+    ComparisonResult,
     CouponApplied,
     DeliveryLocation,
+    FoodQuery,
     LandedCostBreakdown,
     MatchedItemLine,
     PlatformQuote,
     PlatformQuoteStatus,
     QueryConstraints,
+    QueryIntent,
     RequestedItem,
+    ResolvedAddress,
     compute_winner_and_savings,
     detect_variant_mismatches,
     validate_platform_cart_url,
@@ -127,17 +131,19 @@ def test_resolve_delivery_location_matches_hint_or_default_or_empty() -> None:
         DeliveryLocation(platform=Platform.SWIGGY, address_id="a1", label="Home", is_default=True),
         DeliveryLocation(platform=Platform.SWIGGY, address_id="a2", label="Work", is_default=False),
     ]
-    res_work = resolve_delivery_location(locs, "Work")
+    res_work = resolve_delivery_location(locs, address_hint="Work")
     assert res_work.selected is not None
     assert res_work.selected.address_id == "a2"
+    assert res_work.used_default is False
     assert res_work.warning is None
 
-    res_def = resolve_delivery_location(locs, None)
+    res_def = resolve_delivery_location(locs)
     assert res_def.selected is not None
     assert res_def.selected.label == "Home"
+    assert res_def.used_default is True
     assert res_def.warning is None
 
-    res_empty = resolve_delivery_location([], None)
+    res_empty = resolve_delivery_location([])
     assert res_empty.selected is None
     assert res_empty.warning is not None
     assert "No saved delivery addresses" in res_empty.warning
@@ -349,3 +355,62 @@ def test_platform_quote_preserves_valid_swiggy_cart_url_with_missing_items() -> 
     )
     assert partial.missing_items == ["Gulab Jamun"]
     assert partial.cart_url == "https://swiggy.onelink.me/abc123?cart=1"
+
+
+def test_resolved_address_validation_and_comparison_result_clean_break() -> None:
+    """ResolvedAddress validates required fields and ComparisonResult drops resolved_address_label."""
+    assert "resolved_address_label" not in ComparisonResult.model_fields
+
+    sw_resolved = ResolvedAddress(
+        platform=Platform.SWIGGY,
+        address_id="sw-101",
+        badge="shantiniketan-4k",
+        label="Home",
+        display_name="Home — Prestige Shantiniketan",
+        formatted_address="Flat 404, Prestige Shantiniketan, Whitefield",
+        used_default=False,
+    )
+    zm_resolved = ResolvedAddress(
+        platform=Platform.ZOMATO,
+        address_id="zm-202",
+        badge="belmondo-7m",
+        label="Friends and Family",
+        display_name="Friends and Family — Lodha Belmondo",
+        used_default=True,
+        warning="Address 'Shantiniketan' not found; fell back to 'Friends and Family — Lodha Belmondo' (belmondo-7m).",
+    )
+    cand = DeliveryLocation(
+        platform=Platform.SWIGGY,
+        address_id="sw-102",
+        label="Friends and Family",
+        formatted_address="Flat 202, Lodha Belmondo, Pune",
+        building_or_society="Lodha Belmondo",
+    )
+
+    result = ComparisonResult(
+        query=FoodQuery(raw_query="biryani", intent=QueryIntent.SPECIFIC_DISH),
+        resolved_addresses={
+            Platform.SWIGGY: sw_resolved,
+            Platform.ZOMATO: zm_resolved,
+        },
+        ambiguous_addresses={Platform.SWIGGY: [cand]},
+    )
+
+    assert result.resolved_addresses[Platform.SWIGGY].badge == "shantiniketan-4k"
+    assert result.resolved_addresses[Platform.ZOMATO].used_default is True
+    assert result.resolved_addresses[Platform.ZOMATO].warning is not None
+    assert len(result.ambiguous_addresses[Platform.SWIGGY]) == 1
+
+    dumped = result.model_dump(mode="json")
+    assert "resolved_address_label" not in dumped
+    assert dumped["resolved_addresses"]["swiggy"]["address_id"] == "sw-101"
+    assert dumped["ambiguous_addresses"]["swiggy"][0]["badge"] == cand.badge
+
+    with pytest.raises(ValidationError):
+        ResolvedAddress(
+            platform=Platform.SWIGGY,
+            address_id="",
+            badge="shantiniketan-4k",
+            label="Home",
+            display_name="Home",
+        )

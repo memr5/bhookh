@@ -131,10 +131,14 @@ def test_addresses_cli_table_json_and_partial_availability(
     ]
     monkeypatch.setattr("bhookh.cli.auth_cmd.get_auth_service", lambda: fake_service)
 
-    table_res = runner.invoke(app, ["addresses"])
+    table_res = runner.invoke(app, ["addresses"], env={"COLUMNS": "160"})
     assert table_res.exit_code == 0
+    assert "Badge" in table_res.stdout
+    assert sw_loc.badge in table_res.stdout
     assert "Lodha Belmondo" in table_res.stdout
     assert "Swiggy Food" in table_res.stdout
+    assert "--swiggy-address" in table_res.stdout
+    assert "--zomato-address" in table_res.stdout
     assert "bhookh auth login zomato" in table_res.stdout
 
     json_res = runner.invoke(app, ["addresses", "--json"])
@@ -143,6 +147,8 @@ def test_addresses_cli_table_json_and_partial_availability(
     assert len(payload["swiggy"]) == 1
     assert payload["swiggy"][0]["building_or_society"] == "Lodha Belmondo"
     assert payload["swiggy"][0]["display_name"] == "Friends and Family — Lodha Belmondo"
+    assert payload["swiggy"][0]["badge"] == sw_loc.badge
+    assert payload["swiggy"][0]["has_native_id"] is True
     assert payload["zomato"] == []
 
     # When no platform is connected, exit code must be 1

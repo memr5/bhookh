@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import re
 from datetime import datetime
 from enum import StrEnum
 from typing import Literal
@@ -11,6 +13,49 @@ from pydantic import BaseModel, Field, HttpUrl, model_validator
 
 from bhookh.config import DEFAULT_MCP_SCOPES, BhookhSettings, get_settings
 
+_CROCKFORD_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"
+_MAX_BADGE_SLUG_LEN = 14
+_BADGE_TOKEN_RE = re.compile(r"[a-z0-9]+")
+_BADGE_STOP_WORDS: frozenset[str] = frozenset(
+    {
+        "apartments",
+        "apartment",
+        "residency",
+        "towers",
+        "tower",
+        "society",
+        "chs",
+        "layout",
+        "road",
+        "street",
+        "main",
+        "cross",
+        "phase",
+        "block",
+        "sector",
+        "enclave",
+        "heights",
+        "complex",
+        "gardens",
+        "garden",
+        "plaza",
+        "park",
+        "villas",
+        "villa",
+        "estates",
+        "estate",
+        "floor",
+        "wing",
+        "flat",
+        "home",
+        "work",
+        "other",
+        "friends",
+        "family",
+        "and",
+    }
+)
+
 
 class Platform(StrEnum):
     """Supported food delivery MCP platforms."""
@@ -19,18 +64,91 @@ class Platform(StrEnum):
     ZOMATO = "zomato"
 
 
+def _extract_badge_slug(text: str | None) -> str | None:
+    """Extract a descriptive lowercase alphanumeric badge slug from text.
+
+    Args:
+        text: Candidate building/society name or label text.
+
+    Returns:
+        Best descriptive token (capped at ``_MAX_BADGE_SLUG_LEN`` chars), or ``None``.
+    """
+    if not text or not text.strip():
+        return None
+    tokens = [
+        tok
+        for tok in _BADGE_TOKEN_RE.findall(text.lower())
+        if len(tok) >= 2 and any("a" <= ch <= "z" for ch in tok)
+    ]
+    if not tokens:
+        return None
+    descriptive = [tok for tok in tokens if tok not in _BADGE_STOP_WORDS]
+    if not descriptive:
+        return None
+
+    best = descriptive[0]
+    for tok in descriptive[1:]:
+        if len(tok) >= len(best):
+            best = tok
+    return best[:_MAX_BADGE_SLUG_LEN]
+
+
+def compute_address_badge(
+    platform: Platform,
+    address_id: str,
+    building_or_society: str | None = None,
+    label: str = "",
+    *,
+    hash_len: int = 2,
+) -> str:
+    """Compute a deterministic Option C short badge for a saved delivery address.
+
+    Uses ``hashlib.blake2s`` over ``"{platform.value}:{address_id}"`` encoded in
+    lowercase Crockford Base32 (excluding ``i``, ``l``, ``o``, ``u``). Extracts a
+    descriptive slug from ``building_or_society`` (falling back to ``label`` if
+    non-generic) and formats ``"<slug>-<hash>"``; falls back to
+    ``"<sw|zm>-<4-char-hash>"`` when no descriptive token is available.
+
+    Args:
+        platform: Platform owning the saved address.
+        address_id: Native platform address identifier (or deterministic placeholder).
+        building_or_society: Optional extracted building or society name.
+        label: User-assigned address label.
+        hash_len: Number of Crockford Base32 hash characters to append (2 or 4).
+
+    Returns:
+        Deterministic lowercase short badge string.
+    """
+    digest = hashlib.blake2s(
+        f"{platform.value}:{address_id}".encode(),
+        digest_size=4,
+    ).digest()
+    val = int.from_bytes(digest, "big")
+    encoded = "".join(_CROCKFORD_ALPHABET[(val >> (27 - 5 * i)) & 0x1F] for i in range(6))
+
+    slug = _extract_badge_slug(building_or_society) or _extract_badge_slug(label)
+    if slug:
+        return f"{slug}-{encoded[:hash_len]}"
+
+    prefix = "sw" if platform is Platform.SWIGGY else "zm"
+    return f"{prefix}-{encoded[: max(4, hash_len)]}"
+
+
 class DeliveryLocation(BaseModel):
     """Saved delivery address retrieved from a platform's MCP server.
 
     Attributes:
         platform: Platform owning this saved address.
-        address_id: Platform-specific address identifier.
+        address_id: Platform-specific native address identifier (or deterministic
+            placeholder when ``has_native_id`` is ``False``).
         label: User-assigned address label (e.g. ``"Home"``, ``"Work"``).
         formatted_address: Full human-readable street address.
         building_or_society: Concise building, apartment, society, or tech-park name
             deterministically extracted from ``formatted_address``.
         display_name: Human-readable disambiguated identifier (``"<label> — <building>"``
             when ``building_or_society`` is present and distinct from ``label``, else ``label``).
+        badge: Deterministic short badge (``<slug>-<2-char-hash>`` or ``<sw|zm>-<4-char-hash>``).
+        has_native_id: ``True`` when the platform payload supplied a native address ID.
         is_default: Whether this is the user's default delivery address.
     """
 
@@ -40,11 +158,13 @@ class DeliveryLocation(BaseModel):
     formatted_address: str = ""
     building_or_society: str | None = None
     display_name: str = ""
+    badge: str = ""
+    has_native_id: bool = True
     is_default: bool = False
 
     @model_validator(mode="after")
-    def _populate_display_name(self) -> DeliveryLocation:
-        """Populate canonical ``display_name`` from ``label`` and ``building_or_society``.
+    def _populate_display_name_and_badge(self) -> DeliveryLocation:
+        """Populate canonical ``display_name`` and deterministic ``badge``.
 
         Returns:
             The validated ``DeliveryLocation`` instance.
@@ -55,12 +175,20 @@ class DeliveryLocation(BaseModel):
 
         if self.display_name.strip():
             self.display_name = self.display_name.strip()
-            return self
-
-        if building and building.lower() != lbl.lower() and building.lower() not in lbl.lower():
+        elif building and building.lower() != lbl.lower() and building.lower() not in lbl.lower():
             self.display_name = f"{lbl} — {building}"
         else:
             self.display_name = lbl
+
+        if self.badge.strip():
+            self.badge = self.badge.strip()
+        else:
+            self.badge = compute_address_badge(
+                self.platform,
+                self.address_id,
+                self.building_or_society,
+                lbl,
+            )
         return self
 
 

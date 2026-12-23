@@ -347,17 +347,40 @@ class RestaurantComparison(BaseModel):
         return _quantize_inr(value) if value is not None else None
 
 
+class ResolvedAddress(BaseModel):
+    """Structured per-platform resolved delivery address used during a comparison.
+
+    Attributes:
+        platform: Target platform (``Platform.SWIGGY`` or ``Platform.ZOMATO``).
+        address_id: Native platform address identifier used for delivery lookup.
+        badge: Deterministic short badge for this address.
+        label: User-assigned address label.
+        display_name: Platform-unique human-readable display name.
+        formatted_address: Full street address string.
+        used_default: ``True`` when the platform's default address was used.
+        warning: Optional surfaced fallback warning (e.g. unmatched hint notice).
+    """
+
+    platform: Platform
+    address_id: str = Field(min_length=1)
+    badge: str = Field(min_length=1)
+    label: str = Field(min_length=1)
+    display_name: str = Field(min_length=1)
+    formatted_address: str = ""
+    used_default: bool = False
+    warning: str | None = None
+
+
 class ComparisonResult(BaseModel):
     """Top-level structured output of the LangGraph comparator workflow.
 
     Attributes:
         query: Parsed user query.
-        resolved_address_label: Disambiguated saved delivery address display name used
-            for the comparison.
-        resolved_addresses: Per-platform disambiguated delivery address display names
-            (e.g. ``{Platform.SWIGGY: "Home — Prestige Shantiniketan"}``).
+        resolved_addresses: Per-platform structured resolved delivery address metadata.
+        ambiguous_addresses: Per-platform structured ambiguous candidate addresses
+            when a free-text hint matched 2+ saved addresses.
         comparisons: Ranked list of paired restaurant comparisons.
-        clarification_needed: Whether the user must clarify an ambiguous query.
+        clarification_needed: Whether the user must clarify an ambiguous query or address.
         clarification_question: Follow-up question posed when ``clarification_needed`` is True.
         read_only_refusal: Phase 1 read-only refusal message when ``intent == ORDER_ATTEMPT``.
         partial_availability_notices: Notices explaining single-platform degradation or auth gaps.
@@ -365,8 +388,8 @@ class ComparisonResult(BaseModel):
     """
 
     query: FoodQuery
-    resolved_address_label: str | None = None
-    resolved_addresses: dict[Platform, str] = Field(default_factory=dict)
+    resolved_addresses: dict[Platform, ResolvedAddress] = Field(default_factory=dict)
+    ambiguous_addresses: dict[Platform, list[DeliveryLocation]] = Field(default_factory=dict)
     comparisons: list[RestaurantComparison] = Field(default_factory=list)
     clarification_needed: bool = False
     clarification_question: str | None = None
