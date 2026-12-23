@@ -1,0 +1,564 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Resolved repository context (populated by resolve_paths)
+PRIMARY_ROOT=""
+CURRENT_ROOT=""
+WORKTREE_BASE=""
+IS_WORKTREE="false"
+CURRENT_BRANCH=""
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/wt <subcommand> [arguments] [options]
+
+Subcommands:
+  start <slug> [--base <ref>] [--branch <name>] [--no-sync] [--verify] [--json]
+  stop <slug> [--delete-branch] [--force] [--json]
+  list [--json]
+  status [--json]
+  prune
+EOF
+}
+
+die() {
+  printf 'wt: error: %s\n' "$*" >&2
+  exit 1
+}
+
+resolve_paths() {
+  local git_common_dir
+  if ! git_common_dir="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
+    die "not inside a git repository"
+  fi
+
+  if ! CURRENT_ROOT="$(git rev-parse --path-format=absolute --show-toplevel 2>/dev/null)"; then
+    die "unable to resolve current git working tree root"
+  fi
+
+  PRIMARY_ROOT="$(dirname "$git_common_dir")"
+  WORKTREE_BASE="$(dirname "$PRIMARY_ROOT")/.bhookh/tmp"
+
+  if [[ "$CURRENT_ROOT" != "$PRIMARY_ROOT" ]]; then
+    IS_WORKTREE="true"
+  else
+    IS_WORKTREE="false"
+  fi
+
+  # symbolic-ref fails cleanly on detached HEAD; keep CURRENT_BRANCH empty in that case
+  if CURRENT_BRANCH="$(git symbolic-ref --quiet --short HEAD 2>/dev/null)"; then
+    :
+  else
+    CURRENT_BRANCH=""
+  fi
+}
+
+validate_slug() {
+  local slug="${1:-}"
+  if [[ -z "$slug" ]]; then
+    die "invalid slug: slug must be non-empty"
+  fi
+  if [[ "$slug" == *".."* ]]; then
+    die "invalid slug '$slug': must not contain '..'"
+  fi
+  if [[ ! "$slug" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    die "invalid slug '$slug': must match ^[A-Za-z0-9][A-Za-z0-9._-]*$"
+  fi
+}
+
+find_free_port() {
+  local port
+  if ! port="$(
+    python3 - <<'PY'
+import socket
+import sys
+
+for candidate in range(8001, 8100):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        try:
+            sock.bind(("127.0.0.1", candidate))
+        except OSError:
+            continue
+        print(candidate)
+        sys.exit(0)
+
+sys.exit(1)
+PY
+  )"; then
+    die "no available TCP port in range 8001-8099"
+  fi
+  printf '%s\n' "$port"
+}
+
+emit_status_json() {
+  python3 - "$IS_WORKTREE" "$PRIMARY_ROOT" "$CURRENT_ROOT" "$WORKTREE_BASE" "$CURRENT_BRANCH" <<'PY'
+import json
+import sys
+
+is_worktree_str, primary_root, current_root, worktree_base, branch = sys.argv[1:6]
+payload = {
+    "is_worktree": is_worktree_str == "true",
+    "primary_root": primary_root,
+    "current_root": current_root,
+    "worktree_base": worktree_base,
+    "branch": branch or None,
+}
+print(json.dumps(payload))
+PY
+}
+
+emit_start_json() {
+  local worktree_path="$1"
+  local branch="$2"
+  local base="$3"
+  local port="$4"
+  python3 - "$worktree_path" "$branch" "$base" "$port" <<'PY'
+import json
+import sys
+
+worktree_path, branch, base, port_str = sys.argv[1:5]
+payload = {
+    "worktree_path": worktree_path,
+    "branch": branch,
+    "base": base,
+    "port": int(port_str),
+}
+print(json.dumps(payload))
+PY
+}
+
+emit_stop_json() {
+  local slug="$1"
+  local worktree_path="$2"
+  local branch="$3"
+  local removed="$4"
+  local branch_deleted="$5"
+  python3 - "$slug" "$worktree_path" "$branch" "$removed" "$branch_deleted" <<'PY'
+import json
+import sys
+
+slug, worktree_path, branch, removed_str, branch_deleted_str = sys.argv[1:6]
+payload = {
+    "slug": slug,
+    "worktree_path": worktree_path,
+    "branch": branch or None,
+    "removed": removed_str == "true",
+    "branch_deleted": branch_deleted_str == "true",
+}
+print(json.dumps(payload))
+PY
+}
+
+cmd_status() {
+  local json_output="false"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --json)
+        json_output="true"
+        shift
+        ;;
+      *)
+        die "unknown option for status: $1"
+        ;;
+    esac
+  done
+
+  resolve_paths
+
+  if [[ "$json_output" == "true" ]]; then
+    emit_status_json
+  else
+    printf 'is_worktree: %s\n' "$IS_WORKTREE"
+    printf 'primary_root: %s\n' "$PRIMARY_ROOT"
+    printf 'current_root: %s\n' "$CURRENT_ROOT"
+    printf 'worktree_base: %s\n' "$WORKTREE_BASE"
+    printf 'branch: %s\n' "${CURRENT_BRANCH:-detached}"
+  fi
+}
+
+cmd_start() {
+  if [[ $# -eq 0 ]]; then
+    die "invalid slug: missing required <slug> argument"
+  fi
+
+  local slug="$1"
+  shift
+  validate_slug "$slug"
+
+  local base="main"
+  local branch="$slug"
+  local no_sync="false"
+  local verify="false"
+  local json_output="false"
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --base)
+        [[ $# -ge 2 ]] || die "--base requires a value"
+        base="$2"
+        shift 2
+        ;;
+      --branch)
+        [[ $# -ge 2 ]] || die "--branch requires a value"
+        branch="$2"
+        [[ -n "$branch" ]] || die "--branch value must be non-empty"
+        shift 2
+        ;;
+      --no-sync)
+        no_sync="true"
+        shift
+        ;;
+      --verify)
+        verify="true"
+        shift
+        ;;
+      --json)
+        json_output="true"
+        shift
+        ;;
+      *)
+        die "unknown option for start: $1"
+        ;;
+    esac
+  done
+
+  resolve_paths
+
+  local worktree_path="$WORKTREE_BASE/$slug"
+
+  # Validate git refs, collisions, and port availability before creating anything on disk
+  if ! git -C "$PRIMARY_ROOT" rev-parse --verify --quiet "${base}^{commit}" >/dev/null 2>&1; then
+    die "base reference '$base' does not exist"
+  fi
+  if [[ -e "$worktree_path" ]]; then
+    die "worktree path already exists: $worktree_path"
+  fi
+  if git -C "$PRIMARY_ROOT" show-ref --verify --quiet "refs/heads/$branch"; then
+    die "local branch already exists: $branch"
+  fi
+
+  local port
+  port="$(find_free_port)"
+
+  mkdir -p "$WORKTREE_BASE"
+  git -C "$PRIMARY_ROOT" worktree add -b "$branch" "$worktree_path" "$base" >&2
+
+  # Copy .env as a regular file with 0600 permissions (never symlink) for secret isolation
+  if [[ -f "$PRIMARY_ROOT/.env" ]]; then
+    cp -- "$PRIMARY_ROOT/.env" "$worktree_path/.env"
+    chmod 600 "$worktree_path/.env"
+  fi
+
+  if [[ "$no_sync" == "false" ]]; then
+    (cd "$worktree_path" && uv sync --all-extras --frozen) >&2
+  fi
+
+  if [[ "$verify" == "true" ]]; then
+    (cd "$worktree_path" && uv run pytest -q) >&2
+  fi
+
+  if [[ "$json_output" == "true" ]]; then
+    emit_start_json "$worktree_path" "$branch" "$base" "$port"
+  else
+    printf 'worktree_path: %s\n' "$worktree_path"
+    printf 'branch: %s\n' "$branch"
+    printf 'base: %s\n' "$base"
+    printf 'port: %s\n' "$port"
+  fi
+}
+
+cmd_list() {
+  local json_output="false"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --json)
+        json_output="true"
+        shift
+        ;;
+      *)
+        die "unknown option for list: $1"
+        ;;
+    esac
+  done
+
+  resolve_paths
+
+  python3 - "$PRIMARY_ROOT" "$WORKTREE_BASE" "$json_output" <<'PY'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+primary_root = Path(sys.argv[1]).resolve()
+worktree_base = Path(sys.argv[2]).resolve()
+json_output = sys.argv[3] == "true"
+
+proc = subprocess.run(
+    ["git", "-C", str(primary_root), "worktree", "list", "--porcelain"],
+    check=True,
+    capture_output=True,
+    text=True,
+)
+
+# Parse porcelain stanzas separated by blank lines
+stanzas: list[dict[str, str]] = []
+current: dict[str, str] = {}
+for line in proc.stdout.splitlines():
+    if not line.strip():
+        if current:
+            stanzas.append(current)
+            current = {}
+        continue
+    key, _, value = line.partition(" ")
+    current[key] = value
+if current:
+    stanzas.append(current)
+
+entries: list[dict[str, object]] = []
+for stanza in stanzas:
+    raw_path = stanza.get("worktree")
+    if not raw_path:
+        continue
+    wt_path = Path(raw_path).resolve()
+    # Strictly filter to active worktrees directly under WORKTREE_BASE
+    if wt_path.parent != worktree_base or not wt_path.is_dir():
+        continue
+
+    branch_ref = stanza.get("branch")
+    if branch_ref and branch_ref.startswith("refs/heads/"):
+        branch: str | None = branch_ref.removeprefix("refs/heads/")
+    else:
+        branch = None
+
+    status_proc = subprocess.run(
+        ["git", "-C", str(wt_path), "status", "--porcelain"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    dirty = bool(status_proc.stdout.strip())
+
+    ahead = 0
+    behind = 0
+    head_sha = stanza.get("HEAD")
+    if head_sha:
+        rev_proc = subprocess.run(
+            ["git", "-C", str(primary_root), "rev-list", "--left-right", "--count", f"main...{head_sha}"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if rev_proc.returncode == 0:
+            parts = rev_proc.stdout.strip().split()
+            if len(parts) == 2:
+                behind = int(parts[0])
+                ahead = int(parts[1])
+
+    entries.append(
+        {
+            "slug": wt_path.name,
+            "worktree_path": str(wt_path),
+            "branch": branch,
+            "dirty": dirty,
+            "ahead": ahead,
+            "behind": behind,
+        }
+    )
+
+if json_output:
+    print(json.dumps(entries))
+elif not entries:
+    print(f"No active managed worktrees under {worktree_base}")
+else:
+    print(f"{'SLUG':<24} {'BRANCH':<24} {'STATUS':<8} {'AHEAD/BEHIND':<14} PATH")
+    for item in entries:
+        branch_label = item["branch"] if item["branch"] is not None else "(detached)"
+        state_label = "dirty" if item["dirty"] else "clean"
+        div_label = f"+{item['ahead']}/-{item['behind']}"
+        print(
+            f"{str(item['slug']):<24} {str(branch_label):<24} "
+            f"{state_label:<8} {div_label:<14} {item['worktree_path']}"
+        )
+PY
+}
+
+cmd_stop() {
+  if [[ $# -eq 0 ]]; then
+    die "invalid slug: missing required <slug> argument"
+  fi
+
+  local slug="$1"
+  shift
+  validate_slug "$slug"
+
+  local delete_branch="false"
+  local force="false"
+  local json_output="false"
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --delete-branch)
+        delete_branch="true"
+        shift
+        ;;
+      --force)
+        force="true"
+        shift
+        ;;
+      --json)
+        json_output="true"
+        shift
+        ;;
+      *)
+        die "unknown option for stop: $1"
+        ;;
+    esac
+  done
+
+  resolve_paths
+
+  local worktree_path="$WORKTREE_BASE/$slug"
+  if [[ ! -d "$worktree_path" ]]; then
+    die "managed worktree not found: $worktree_path"
+  fi
+
+  # Verify the directory is actually a git worktree rooted at worktree_path
+  local target_toplevel=""
+  if ! target_toplevel="$(git -C "$worktree_path" rev-parse --path-format=absolute --show-toplevel 2>/dev/null)" \
+     || [[ "$target_toplevel" != "$worktree_path" ]]; then
+    die "path is not an active git worktree: $worktree_path"
+  fi
+
+  # Always refuse stopping the worktree the caller is currently standing in, even with --force
+  if [[ "$CURRENT_ROOT" == "$worktree_path" ]]; then
+    die "refusing to stop the worktree you are currently inside ($worktree_path); cd out first"
+  fi
+
+  local wt_branch=""
+  if wt_branch="$(git -C "$worktree_path" symbolic-ref --quiet --short HEAD 2>/dev/null)"; then
+    :
+  else
+    wt_branch=""
+  fi
+
+  local wt_head
+  wt_head="$(git -C "$worktree_path" rev-parse HEAD)"
+
+  if [[ "$force" == "false" ]]; then
+    if [[ -n "$(git -C "$worktree_path" status --porcelain)" ]]; then
+      die "refusing to stop '$slug': worktree has uncommitted or untracked changes (use --force to override)"
+    fi
+    if ! git -C "$PRIMARY_ROOT" merge-base --is-ancestor "$wt_head" main 2>/dev/null; then
+      die "refusing to stop '$slug': worktree has commits not merged into main (use --force to override)"
+    fi
+  fi
+
+  if [[ "$force" == "true" ]]; then
+    git -C "$PRIMARY_ROOT" worktree remove --force "$worktree_path" >&2
+  else
+    git -C "$PRIMARY_ROOT" worktree remove "$worktree_path" >&2
+  fi
+  git -C "$PRIMARY_ROOT" worktree prune >&2
+
+  local branch_deleted="false"
+  if [[ "$delete_branch" == "true" && -n "$wt_branch" ]]; then
+    if [[ "$force" == "true" ]]; then
+      git -C "$PRIMARY_ROOT" branch -D "$wt_branch" >&2
+    else
+      git -C "$PRIMARY_ROOT" branch -d "$wt_branch" >&2
+    fi
+    branch_deleted="true"
+  fi
+
+  if [[ "$json_output" == "true" ]]; then
+    emit_stop_json "$slug" "$worktree_path" "$wt_branch" "true" "$branch_deleted"
+  else
+    printf 'removed worktree: %s (%s)\n' "$slug" "$worktree_path"
+    if [[ "$branch_deleted" == "true" ]]; then
+      printf 'deleted branch: %s\n' "$wt_branch"
+    elif [[ -n "$wt_branch" ]]; then
+      printf 'preserved branch: %s\n' "$wt_branch"
+    fi
+  fi
+}
+
+cmd_prune() {
+  if [[ $# -gt 0 ]]; then
+    die "unknown option for prune: $1"
+  fi
+
+  resolve_paths
+  git -C "$PRIMARY_ROOT" worktree prune >&2
+
+  if [[ ! -d "$WORKTREE_BASE" ]]; then
+    return 0
+  fi
+
+  python3 - "$PRIMARY_ROOT" "$WORKTREE_BASE" <<'PY'
+import subprocess
+import sys
+from pathlib import Path
+
+primary_root = Path(sys.argv[1]).resolve()
+worktree_base = Path(sys.argv[2]).resolve()
+
+proc = subprocess.run(
+    ["git", "-C", str(primary_root), "worktree", "list", "--porcelain"],
+    check=True,
+    capture_output=True,
+    text=True,
+)
+active_paths = {
+    Path(line.removeprefix("worktree ")).resolve()
+    for line in proc.stdout.splitlines()
+    if line.startswith("worktree ")
+}
+
+# Remove only orphaned empty directories directly under WORKTREE_BASE
+for child in worktree_base.iterdir():
+    resolved = child.resolve()
+    if not child.is_dir() or child.is_symlink():
+        continue
+    if resolved in active_paths:
+        continue
+    if not any(child.iterdir()):
+        child.rmdir()
+PY
+}
+
+main() {
+  if [[ $# -eq 0 ]]; then
+    usage >&2
+    exit 2
+  fi
+
+  local subcommand="$1"
+  shift
+
+  case "$subcommand" in
+    -h|--help|help)
+      usage
+      exit 0
+      ;;
+    status)
+      cmd_status "$@"
+      ;;
+    start)
+      cmd_start "$@"
+      ;;
+    list)
+      cmd_list "$@"
+      ;;
+    stop)
+      cmd_stop "$@"
+      ;;
+    prune)
+      cmd_prune "$@"
+      ;;
+    *)
+      die "unknown subcommand: $subcommand"
+      ;;
+  esac
+}
+
+main "$@"
