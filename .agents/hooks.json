@@ -1,0 +1,16 @@
+{
+  "pre-commit-review-gate": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/pre_commit_review_gate.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
