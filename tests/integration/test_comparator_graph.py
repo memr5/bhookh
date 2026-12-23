@@ -741,7 +741,7 @@ def test_slim_worker_output_schemas_convert_to_platform_worker_output() -> None:
     assert craving_out.candidates == [quote]
 
 
-def test_build_default_model_passes_temperature_zero() -> None:
+def test_build_default_model_omits_temperature() -> None:
     fake_model = MagicMock()
     settings_with_key = BhookhSettings(model="google_genai:gemini-2.5-flash", google_api_key="test")
     with patch("bhookh.agent.nodes.init_chat_model", return_value=fake_model) as mock_init:
@@ -750,17 +750,39 @@ def test_build_default_model_passes_temperature_zero() -> None:
     mock_init.assert_called_once_with(
         "google_genai:gemini-2.5-flash",
         api_key="test",
-        temperature=0,
     )
 
     settings_no_key = BhookhSettings(model="openai:gpt-4o-mini", openai_api_key=None)
     with patch("bhookh.agent.nodes.init_chat_model", return_value=fake_model) as mock_init:
         model = build_default_model(settings=settings_no_key)
     assert model is fake_model
-    mock_init.assert_called_once_with(
-        "openai:gpt-4o-mini",
-        temperature=0,
+    mock_init.assert_called_once_with("openai:gpt-4o-mini")
+
+
+def test_build_default_model_override_omits_temperature_and_resolves_provider_key() -> None:
+    fake_model = MagicMock()
+    settings = BhookhSettings(
+        model="google_genai:gemini-2.5-flash",
+        google_api_key="google-key",
+        openai_api_key="openai-key",
+        anthropic_api_key=None,
     )
+
+    with patch("bhookh.agent.nodes.init_chat_model", return_value=fake_model) as mock_init:
+        model = build_default_model(model_name="openai:gpt-5", settings=settings)
+    assert model is fake_model
+    mock_init.assert_called_once_with("openai:gpt-5", api_key="openai-key")
+    assert "temperature" not in mock_init.call_args.kwargs
+
+    with patch("bhookh.agent.nodes.init_chat_model", return_value=fake_model) as mock_init:
+        model = build_default_model(
+            model_name="anthropic:claude-sonnet-4-20250514",
+            settings=settings,
+        )
+    assert model is fake_model
+    mock_init.assert_called_once_with("anthropic:claude-sonnet-4-20250514")
+    assert "temperature" not in mock_init.call_args.kwargs
+    assert "api_key" not in mock_init.call_args.kwargs
 
 
 @pytest.mark.asyncio
