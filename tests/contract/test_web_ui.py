@@ -85,7 +85,9 @@ def test_manifest_and_bowl_smile_png_icons() -> None:
 
 def test_service_worker_bumps_cache_and_keeps_api_network_only() -> None:
     sw = _read_static("sw.js")
-    assert 'CACHE_NAME = "bhookh-shell-v2"' in sw
+    assert 'CACHE_NAME = "bhookh-shell-v4"' in sw
+    assert "bhookh-shell-v3" not in sw
+    assert "bhookh-shell-v2" not in sw
     assert "bhookh-shell-v1" not in sw
     assert 'url.pathname.startsWith("/api/")' in sw
 
@@ -96,17 +98,116 @@ def test_app_js_exports_format_inr_and_enforces_security_contracts() -> None:
     assert "innerHTML" not in js
     assert "outerHTML" not in js
     assert "document.write" not in js
-
-    for domain in (
-        "swiggy.com",
-        "swiggy.onelink.me",
-        "zomato.com",
-        "zoma.to",
-        "zomato.onelink.me",
-    ):
-        assert domain in js, f"Expected official cart host guard for {domain}"
-
+    assert "OFFICIAL_HOSTS" not in js
     assert "safeCartUrl" in js
+
+
+def _extract_js_function_body(js: str, name: str) -> str:
+    """Extract the body of a top-level JS function by brace matching."""
+    match = re.search(rf"(?:export\s+)?function\s+{re.escape(name)}\s*\([^)]*\)\s*\{{", js)
+    assert match is not None, f"Function {name}() not found in app.js"
+    start = match.end() - 1
+    depth = 0
+    for idx in range(start, len(js)):
+        if js[idx] == "{":
+            depth += 1
+        elif js[idx] == "}":
+            depth -= 1
+            if depth == 0:
+                return js[start : idx + 1]
+    msg = f"Unclosed brace for function {name}()"
+    raise AssertionError(msg)
+
+
+def _eval_safe_cart_url_py(raw: object) -> str | None:
+    """Mirror simplified https://-only safeCartUrl() rule from app.js."""
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    return cleaned if cleaned.startswith("https://") else None
+
+
+def test_safe_cart_url_https_prefix_only_contract() -> None:
+    js = _read_static("app.js")
+    fn_body = _extract_js_function_body(js, "safeCartUrl")
+
+    # Enforce the single https://-prefix rule only
+    assert ".trim()" in fn_body
+    assert 'startsWith("https://")' in fn_body
+
+    # Explicitly verify removed checks are absent from safeCartUrl()
+    for forbidden in (
+        "OFFICIAL_HOSTS",
+        "new URL(",
+        "hostname",
+        "endsWith",
+        "schemeMatch",
+        r"/\s/",
+        "swiggy:",
+        "zomato:",
+    ):
+        assert forbidden not in fn_body, f"safeCartUrl() must not contain {forbidden!r}"
+
+    # Verify contract vectors (arbitrary https:// allowed; non-https:// rejected)
+    vectors: list[tuple[object, str | None]] = [
+        ("https://www.swiggy.com/checkout", "https://www.swiggy.com/checkout"),
+        ("  https://partner.example.com/cart?id=1  ", "https://partner.example.com/cart?id=1"),
+        ("https://swiggy.onelink.me/abc123?pid=web", "https://swiggy.onelink.me/abc123?pid=web"),
+        ("https://arbitrary-host.example/foo bar", "https://arbitrary-host.example/foo bar"),
+        (None, None),
+        (123, None),
+        ("", None),
+        ("   ", None),
+        ("http://www.swiggy.com/checkout", None),
+        ("HTTPS://www.swiggy.com/checkout", None),
+        ("swiggy://cart?id=123", None),
+        ("zomato://cart?id=123", None),
+        ("javascript:alert(1)", None),
+        ("data:text/html,<script>alert(1)</script>", None),
+    ]
+    for raw, expected in vectors:
+        assert _eval_safe_cart_url_py(raw) == expected, f"Unexpected result for {raw!r}"
+
+
+def test_single_clickable_cart_button_and_checkout_surface_consistency() -> None:
+    js = _read_static("app.js")
+
+    # All four checkout surfaces must route through safeCartUrl() and check availability
+    card_body = _extract_js_function_body(js, "renderPlatformQuote")
+    receipt_body = _extract_js_function_body(js, "openReceipt")
+    dock_body = _extract_js_function_body(js, "updateVerdictDock")
+    share_body = _extract_js_function_body(js, "buildShareSummary")
+
+    for name, body in (
+        ("renderPlatformQuote", card_body),
+        ("openReceipt", receipt_body),
+        ("updateVerdictDock", dock_body),
+        ("buildShareSummary", share_body),
+    ):
+        assert "safeCartUrl(" in body, f"{name}() must validate cart_url via safeCartUrl()"
+        assert 'status === "available"' in body or 'status !== "available"' in body, (
+            f"{name}() must guard cart_url on status availability"
+        )
+
+    # Single clickable button contract on comparison card (no copy-link button or raw URL text)
+    assert "Open ${displayName} cart" in card_body
+    assert 'target: "_blank"' in card_body
+    assert 'rel: "noopener noreferrer"' in card_body
+    assert "Copy link" not in card_body
+    assert "copy-link" not in card_body
+    assert "Cart link unavailable" in card_body
+    assert '"Unavailable"' in card_body
+    # Partial-cart warning preserved alongside valid link
+    assert "q.missing_items?.length" in card_body
+    assert card_body.index("q.missing_items?.length") < card_body.index("safeCartUrl(")
+
+    # Receipt drawer footer contract
+    assert "Open ${label}" in receipt_body
+    assert "${label} unavailable" in receipt_body
+
+    # Sticky verdict dock contract (clears stale href when link unavailable)
+    assert "Open ${winName}" in dock_body
+    assert 'removeAttribute("href")' in dock_body
 
 
 def test_app_js_supports_live_race_receipt_sorting_and_accounts() -> None:

@@ -32,7 +32,7 @@ _DEFAULT_REDIRECT = "http://127.0.0.1:8765/callback"
 _COUPON_UUID_SUFFIX_RE = re.compile(
     r"\s*\(code:\s*[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\)"
 )
-_URL_RE = re.compile(r"https?://\S+")
+_URL_RE = re.compile(r"https://\S+")
 
 
 class CartSnapshot(BaseModel):
@@ -41,6 +41,7 @@ class CartSnapshot(BaseModel):
     last_cart_text: str | None = None
     last_coupon_text: str | None = None
     has_cart_url: bool = False
+    cart_id: str | None = None
 
 
 class _AddonGroupConstraint(BaseModel):
@@ -149,6 +150,27 @@ def _format_cart_error_text(payload: _CartErrorPayload) -> str:
             "is included as {group_id, choice_id} pairs (snake_case)."
         )
     return " ".join(details)
+
+
+def _extract_cart_id(structured: Any) -> str | None:
+    """Extract a non-empty ``cart_id`` string from Swiggy ``structuredContent``.
+
+    Args:
+        structured: Parsed ``structuredContent`` payload from a Swiggy cart or coupon tool.
+
+    Returns:
+        Stripped non-empty ``cart_id`` string when present as a non-bool scalar, else ``None``.
+    """
+    if not isinstance(structured, dict):
+        return None
+    data = structured.get("data")
+    if not isinstance(data, dict):
+        return None
+    raw_id = data.get("cart_id")
+    if raw_id is None or isinstance(raw_id, bool) or not isinstance(raw_id, (str, int, float)):
+        return None
+    cleaned = str(raw_id).strip()
+    return cleaned or None
 
 
 def _extract_result_text(result: CallToolResult) -> str:
@@ -262,8 +284,14 @@ def make_swiggy_interceptor(snapshot: CartSnapshot | None = None) -> ToolCallInt
             return result
 
         if request.name == "get_food_cart":
-            if result.isError and snapshot is not None and snapshot.last_cart_text is not None:
-                return _build_cart_snapshot_fallback(snapshot)
+            if result.isError:
+                if snapshot is not None and snapshot.last_cart_text is not None:
+                    return _build_cart_snapshot_fallback(snapshot)
+                return result
+            if snapshot is not None:
+                cart_id = _extract_cart_id(result.structuredContent)
+                if cart_id is not None:
+                    snapshot.cart_id = cart_id
             return result
 
         if result.isError:
@@ -283,6 +311,9 @@ def make_swiggy_interceptor(snapshot: CartSnapshot | None = None) -> ToolCallInt
                         payload = None
                     if payload is not None and payload.is_failure:
                         return result
+                cart_id = _extract_cart_id(structured)
+                if cart_id is not None:
+                    snapshot.cart_id = cart_id
                 text = _extract_result_text(result).strip()
                 if text:
                     snapshot.last_coupon_text = text
@@ -314,6 +345,9 @@ def make_swiggy_interceptor(snapshot: CartSnapshot | None = None) -> ToolCallInt
                         }
                     )
             if snapshot is not None:
+                cart_id = _extract_cart_id(structured)
+                if cart_id is not None:
+                    snapshot.cart_id = cart_id
                 text = _extract_result_text(result).strip()
                 if text:
                     snapshot.last_cart_text = text

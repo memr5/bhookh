@@ -1,4 +1,4 @@
-const CACHE_NAME = "bhookh-shell-v2";
+const CACHE_NAME = "bhookh-shell-v4";
 const STATIC_ASSETS = [
   "/",
   "/styles.css",

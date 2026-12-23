@@ -52,6 +52,8 @@ READ_ONLY_REFUSAL_MESSAGE = (
     "compared items are left in your app cart so you can complete checkout manually."
 )
 
+SWIGGY_CHECKOUT_URL = "https://www.swiggy.com/checkout"
+
 _ORDER_ATTEMPT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(place|confirm|submit|complete|checkout|pay\s+for)\b.*\border\b", re.IGNORECASE),
     re.compile(
@@ -603,7 +605,17 @@ async def _run_live_platform_worker(
         agent_result = await agent.ainvoke({"messages": [HumanMessage(content=user_payload)]})
         structured = agent_result.get("structured_response")
         if structured is not None:
-            return _convert_worker_output(structured, selected_loc.display_name)
+            worker_out = _convert_worker_output(structured, selected_loc.display_name)
+            if (
+                platform is Platform.SWIGGY
+                and worker_out.primary_quote is not None
+                and worker_out.primary_quote.status is PlatformQuoteStatus.AVAILABLE
+                and worker_out.primary_quote.cart_url is None
+                and cart_snapshot.cart_id is not None
+                and cart_snapshot.cart_id.strip()
+            ):
+                worker_out.primary_quote.cart_url = SWIGGY_CHECKOUT_URL
+            return worker_out
 
         return PlatformWorkerOutput(
             resolved_address_label=selected_loc.display_name,

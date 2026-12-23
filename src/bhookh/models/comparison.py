@@ -5,7 +5,6 @@ from __future__ import annotations
 from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
 from typing import Literal
-from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field, computed_field, field_validator, model_validator
 
@@ -257,54 +256,24 @@ class MatchedItemLine(BaseModel):
         return _quantize_inr(value)
 
 
-_PLATFORM_HTTPS_HOSTS: dict[Platform, tuple[str, ...]] = {
-    Platform.SWIGGY: ("swiggy.com", "swiggy.onelink.me"),
-    Platform.ZOMATO: ("zomato.com", "zoma.to", "zomato.onelink.me"),
-}
-
-_PLATFORM_APP_SCHEMES: dict[Platform, str] = {
-    Platform.SWIGGY: "swiggy",
-    Platform.ZOMATO: "zomato",
-}
-
-
 def validate_platform_cart_url(platform: Platform, url: str | None) -> str | None:
     """Validate and normalize a platform cart or checkout URL.
 
-    Allows HTTPS URLs on the platform's official domains (including subdomains)
-    and the platform's official app deep-link scheme. Returns ``None`` for empty,
-    malformed, unsafe, or non-platform URLs.
+    Trims surrounding whitespace and accepts any URL starting with ``https://``.
+    Returns ``None`` for missing, empty, or non-``https://`` values.
 
     Args:
-        platform: Target food delivery platform.
+        platform: Target food delivery platform (retained for call-site compatibility).
         url: Raw cart or checkout URL candidate.
 
     Returns:
-        Normalized URL string if valid for ``platform``, otherwise ``None``.
+        Trimmed URL string if it starts with ``https://``, otherwise ``None``.
     """
+    del platform
     if url is None:
         return None
     cleaned = url.strip()
-    if not cleaned or any(ch.isspace() for ch in cleaned):
-        return None
-
-    parsed = urlparse(cleaned)
-    scheme = parsed.scheme.lower()
-
-    if scheme == _PLATFORM_APP_SCHEMES[platform]:
-        if parsed.netloc or (parsed.path and parsed.path != "/"):
-            return cleaned
-        return None
-
-    if scheme != "https":
-        return None
-
-    host = (parsed.hostname or "").lower()
-    if not host:
-        return None
-
-    allowed_hosts = _PLATFORM_HTTPS_HOSTS[platform]
-    if any(host == domain or host.endswith(f".{domain}") for domain in allowed_hosts):
+    if cleaned.startswith("https://"):
         return cleaned
     return None
 

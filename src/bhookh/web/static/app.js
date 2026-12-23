@@ -9,11 +9,6 @@ const NEUTRAL_FILTERS = Object.freeze({
 const DEFAULT_DISCLAIMER =
   "Prices, delivery/surge fees, taxes, and coupon availability are live point-in-time estimates from Swiggy Food and Zomato. Bhookh Phase 1 is strictly read-only and never places orders.";
 
-const OFFICIAL_HOSTS = Object.freeze({
-  swiggy: ["swiggy.com", "swiggy.onelink.me"],
-  zomato: ["zomato.com", "zoma.to", "zomato.onelink.me"],
-});
-
 const STATUS_LABELS = Object.freeze({
   available: "Cart ready",
   not_listed: "Not listed",
@@ -165,29 +160,13 @@ function foodEquivHint(savingsPaise) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Security: Official Swiggy / Zomato Cart URL Validation                     */
+/* Cart URL Check (https:// prefix only)                                      */
 /* -------------------------------------------------------------------------- */
 
-function safeCartUrl(platform, raw) {
-  if (!raw || typeof raw !== "string") return null;
+function safeCartUrl(_platform, raw) {
+  if (typeof raw !== "string") return null;
   const cleaned = raw.trim();
-  if (!cleaned || /\s/.test(cleaned)) return null;
-  try {
-    const u = new URL(cleaned);
-    const scheme = u.protocol.toLowerCase();
-    if (scheme === `${platform}:`) {
-      return u.hostname || (u.pathname && u.pathname !== "/") ? cleaned : null;
-    }
-    if (scheme !== "https:") return null;
-    const host = u.hostname.toLowerCase();
-    const allowed = OFFICIAL_HOSTS[platform] || [];
-    if (allowed.some((domain) => host === domain || host.endsWith(`.${domain}`))) {
-      return cleaned;
-    }
-    return null;
-  } catch {
-    return null;
-  }
+  return cleaned.startsWith("https://") ? cleaned : null;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -790,7 +769,8 @@ function buildShareSummary(vm) {
     const winName = winnerPlatform === "swiggy" ? "Swiggy" : "Zomato";
     const winTotal = winnerPlatform === "swiggy" ? swPrice : zmPrice;
     const loseTotal = winnerPlatform === "swiggy" ? zmPrice : swPrice;
-    const url = safeCartUrl(winnerPlatform, comp[winnerPlatform]?.cart_url);
+    const winQuote = comp[winnerPlatform];
+    const url = winQuote?.status === "available" ? safeCartUrl(winnerPlatform, winQuote.cart_url) : null;
     return `${title}: ${winName} is cheaper at ${winTotal} vs ${loseTotal} — save ${formatPaise(savingsPaise)} on Bhookh!${url ? `\n${url}` : ""}`;
   }
   if (outcome === "tie") {
@@ -1262,7 +1242,7 @@ function updateVerdictDock(topVM) {
   }
   const winName = topVM.winnerPlatform === "swiggy" ? "Swiggy" : "Zomato";
   const winQuote = topVM.comp[topVM.winnerPlatform];
-  const url = safeCartUrl(topVM.winnerPlatform, winQuote?.cart_url);
+  const url = winQuote?.status === "available" ? safeCartUrl(topVM.winnerPlatform, winQuote.cart_url) : null;
   $("verdict-dock-title").textContent = `${topVM.comp.canonical_restaurant_name}`;
   $("verdict-dock-meta").textContent = `${winName} ${formatINR(winQuote?.cost?.final_payable_inr)} · Save ${formatPaise(topVM.savingsPaise)}`;
   if (url) {
@@ -1270,6 +1250,7 @@ function updateVerdictDock(topVM) {
     cta.textContent = `Open ${winName}`;
     toggleHidden(cta, true);
   } else {
+    cta.removeAttribute("href");
     toggleHidden(cta, false);
   }
   dock.dataset.eligible = "true";

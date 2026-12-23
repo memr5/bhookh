@@ -538,3 +538,163 @@ def test_static_pwa_routes_headers_manifest_and_sw_rules() -> None:
 
     sw_text = client.get("/sw.js").text
     assert "/api/" in sw_text
+
+
+# ---------------------------------------------------------------------------
+# Spec 012: Swiggy cart_url SSE propagation (https://-only rule) (T005, T010)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw_swiggy_url", "expected_swiggy_url"),
+    [
+        ("https://www.swiggy.com/checkout", "https://www.swiggy.com/checkout"),
+        ("https://swiggy.onelink.me/abc123?pid=web", "https://swiggy.onelink.me/abc123?pid=web"),
+        ("https://partner.example.com/cart?id=1", "https://partner.example.com/cart?id=1"),
+        ("http://www.swiggy.com/checkout", None),
+        ("swiggy://cart?id=123", None),
+        ("zomato://cart?id=123", None),
+        ("javascript:alert(1)", None),
+        ("data:text/html,hi", None),
+        ("", None),
+    ],
+)
+def test_compare_sse_preserves_https_cart_urls_and_nulls_non_https(
+    raw_swiggy_url: str,
+    expected_swiggy_url: str | None,
+) -> None:
+    zomato_url = "https://www.zomato.com/cart"
+    parsed = FoodQuery(
+        raw_query="Chicken Biryani from Meghana Foods",
+        intent=QueryIntent.SPECIFIC_DISH,
+        restaurant_name="Meghana Foods",
+        items=[RequestedItem(name="Chicken Biryani")],
+    )
+    swiggy = _make_quote(Platform.SWIGGY, final_total="365.50", cart_url=raw_swiggy_url)
+    zomato = _make_quote(Platform.ZOMATO, final_total="380.25", cart_url=zomato_url)
+    result = ComparisonResult(
+        query=parsed,
+        comparisons=[
+            RestaurantComparison(
+                canonical_restaurant_name="Meghana Foods",
+                branch_locality="Indiranagar",
+                swiggy=swiggy,
+                zomato=zomato,
+                cheaper_platform=Platform.SWIGGY,
+                savings_inr=Decimal("14.75"),
+            )
+        ],
+    )
+    fake_graph = _FakeGraph(
+        [
+            {"parse_query": {"parsed_query": parsed}},
+            {"swiggy_node": {"swiggy_quote": swiggy}},
+            {"zomato_node": {"zomato_quote": zomato}},
+            {"synthesize": {"result": result}},
+        ]
+    )
+    app = create_web_app(graph_builder=lambda: fake_graph)
+    client = TestClient(app)
+
+    resp = client.post("/api/compare", json={"query": "Chicken Biryani from Meghana Foods"})
+    assert resp.status_code == 200
+    events = _parse_sse_events(resp.text)
+    assert events[-1][0] == "result"
+    comp = events[-1][1]["result"]["comparisons"][0]
+    assert comp["swiggy"]["cart_url"] == expected_swiggy_url
+    assert comp["zomato"]["cart_url"] == zomato_url
+
+
+def test_compare_sse_handles_unavailable_missing_partial_and_multi_restaurant_cart_urls() -> None:
+    parsed = FoodQuery(raw_query="Biryani", intent=QueryIntent.CRAVING_DISCOVERY)
+    swiggy_unavail = _make_quote(
+        Platform.SWIGGY,
+        PlatformQuoteStatus.CLOSED,
+        cart_url="https://www.swiggy.com/checkout",
+        status_reason="Closed for orders.",
+    )
+    zomato_avail = _make_quote(
+        Platform.ZOMATO,
+        final_total="380.00",
+        cart_url="https://www.zomato.com/cart/r1",
+    )
+    swiggy_no_link = _make_quote(Platform.SWIGGY, final_total="350.00", cart_url=None)
+    swiggy_partial = _make_quote(
+        Platform.SWIGGY,
+        final_total="310.00",
+        missing_items=["Raita"],
+        cart_url="https://swiggy.onelink.me/r3?cart=1",
+    )
+    zomato_r3 = _make_quote(
+        Platform.ZOMATO,
+        final_total="340.00",
+        cart_url="https://zoma.to/cart/r3",
+    )
+    swiggy_r4 = _make_quote(
+        Platform.SWIGGY,
+        final_total="420.00",
+        cart_url="https://partner.example.com/cart?id=restaurant-4",
+    )
+    zomato_r4 = _make_quote(
+        Platform.ZOMATO,
+        final_total="435.00",
+        cart_url="https://www.zomato.com/cart/r4",
+    )
+
+    result = ComparisonResult(
+        query=parsed,
+        comparisons=[
+            RestaurantComparison(
+                canonical_restaurant_name="Closed Swiggy Place",
+                swiggy=swiggy_unavail,
+                zomato=zomato_avail,
+            ),
+            RestaurantComparison(
+                canonical_restaurant_name="No Link Swiggy Place",
+                swiggy=swiggy_no_link,
+                zomato=zomato_avail,
+            ),
+            RestaurantComparison(
+                canonical_restaurant_name="Partial Cart Place",
+                swiggy=swiggy_partial,
+                zomato=zomato_r3,
+            ),
+            RestaurantComparison(
+                canonical_restaurant_name="Arbitrary HTTPS Place",
+                swiggy=swiggy_r4,
+                zomato=zomato_r4,
+            ),
+        ],
+    )
+    fake_graph = _FakeGraph(
+        [
+            {"parse_query": {"parsed_query": parsed}},
+            {"synthesize": {"result": result}},
+        ]
+    )
+    app = create_web_app(graph_builder=lambda: fake_graph)
+    client = TestClient(app)
+
+    resp = client.post("/api/compare", json={"query": "Biryani"})
+    assert resp.status_code == 200
+    events = _parse_sse_events(resp.text)
+    comps = events[-1][1]["result"]["comparisons"]
+    assert len(comps) == 4
+
+    # (a) Unavailable Swiggy quote serializes cart_url as null; Zomato link preserved
+    assert comps[0]["swiggy"]["status"] == "closed"
+    assert comps[0]["swiggy"]["cart_url"] is None
+    assert comps[0]["zomato"]["cart_url"] == "https://www.zomato.com/cart/r1"
+
+    # (b) Available Swiggy quote without link serializes cart_url as null
+    assert comps[1]["swiggy"]["status"] == "available"
+    assert comps[1]["swiggy"]["cart_url"] is None
+
+    # (c) Partial cart retains missing_items alongside valid https:// Swiggy link
+    assert comps[2]["swiggy"]["missing_items"] == ["Raita"]
+    assert comps[2]["swiggy"]["cart_url"] == "https://swiggy.onelink.me/r3?cart=1"
+    assert comps[2]["zomato"]["cart_url"] == "https://zoma.to/cart/r3"
+
+    # (d) Multi-restaurant links remain strictly isolated per card
+    assert comps[3]["swiggy"]["cart_url"] == "https://partner.example.com/cart?id=restaurant-4"
+    assert comps[3]["zomato"]["cart_url"] == "https://www.zomato.com/cart/r4"

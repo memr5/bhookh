@@ -588,6 +588,7 @@ def test_cart_snapshot_defaults() -> None:
     assert snapshot.last_cart_text is None
     assert snapshot.last_coupon_text is None
     assert snapshot.has_cart_url is False
+    assert snapshot.cart_id is None
 
 
 @pytest.mark.asyncio
@@ -740,3 +741,124 @@ async def test_load_filtered_platform_tools_binds_cart_snapshot_for_swiggy() -> 
     assert len(swiggy_interceptors) == 1
     assert swiggy_interceptors[0] is not swiggy_structured_content_interceptor
     assert zomato_interceptors is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Cart updated. Link: https://www.swiggy.com/checkout", True),
+        ("Cart updated. Link: https://partner.example.com/cart", True),
+        ("Cart updated. Link: http://www.swiggy.com/cart", False),
+        ("Cart updated. Deep link: swiggy://cart?id=123", False),
+        ("Cart updated. Deep link: zomato://cart/checkout", False),
+        ("Cart updated. TO PAY: 399.", False),
+    ],
+)
+async def test_swiggy_interceptor_has_cart_url_detects_https_only(
+    text: str,
+    expected: bool,
+) -> None:
+    snapshot = CartSnapshot()
+    interceptor = make_swiggy_interceptor(snapshot)
+    cart_req = MCPToolCallRequest(name="update_food_cart", args={}, server_name="swiggy")
+    cart_ok = CallToolResult(
+        content=[TextContent(type="text", text=text)],
+        structuredContent={"statusCode": 0},
+        isError=False,
+    )
+
+    await interceptor(cart_req, AsyncMock(return_value=cart_ok))
+    assert snapshot.has_cart_url is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool_name", "structured", "is_error", "expected_cart_id"),
+    [
+        (
+            "update_food_cart",
+            {"statusCode": 0, "data": {"cart_id": "1073673778"}},
+            False,
+            "1073673778",
+        ),
+        (
+            "apply_food_coupon",
+            {"statusCode": 0, "data": {"cart_id": "  cart-abc-42  "}},
+            False,
+            "cart-abc-42",
+        ),
+        (
+            "get_food_cart",
+            {"statusCode": 0, "data": {"cart_id": 99887766}},
+            False,
+            "99887766",
+        ),
+        (
+            "update_food_cart",
+            {"statusCode": 0, "data": {"cart_id": ""}},
+            False,
+            None,
+        ),
+        (
+            "update_food_cart",
+            {"statusCode": 0, "data": {"cart_id": "   "}},
+            False,
+            None,
+        ),
+        (
+            "update_food_cart",
+            {"statusCode": 0, "data": {"cart_id": True}},
+            False,
+            None,
+        ),
+        (
+            "update_food_cart",
+            {"statusCode": 0, "data": {"cart_id": None}},
+            False,
+            None,
+        ),
+        (
+            "update_food_cart",
+            {"statusCode": 0, "data": {"cart_id": {"nested": "bad"}}},
+            False,
+            None,
+        ),
+        (
+            "update_food_cart",
+            {"statusCode": 1, "successful": False, "data": {"cart_id": "bad-err-id"}},
+            False,
+            None,
+        ),
+        (
+            "apply_food_coupon",
+            {"statusCode": 1, "successful": False, "data": {"cart_id": "bad-coupon-err"}},
+            False,
+            None,
+        ),
+        (
+            "get_food_cart",
+            {"statusCode": 0, "data": {"cart_id": "bad-is-error"}},
+            True,
+            None,
+        ),
+    ],
+)
+async def test_swiggy_interceptor_captures_cart_id_safely(
+    tool_name: str,
+    structured: dict[str, Any],
+    is_error: bool,
+    expected_cart_id: str | None,
+) -> None:
+    snapshot = CartSnapshot()
+    interceptor = make_swiggy_interceptor(snapshot)
+    req = MCPToolCallRequest(name=tool_name, args={}, server_name="swiggy")
+    result = CallToolResult(
+        content=[TextContent(type="text", text="Cart updated. TO PAY: 460.")],
+        structuredContent=structured,
+        isError=is_error,
+    )
+
+    await interceptor(req, AsyncMock(return_value=result))
+    assert snapshot.cart_id == expected_cart_id
+    assert snapshot.has_cart_url is False

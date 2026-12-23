@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from decimal import Decimal
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
@@ -17,12 +18,14 @@ from bhookh.agent.nodes import (
     SinglePlatformQuoteOutput,
     _classify_platform_exception,
     _convert_worker_output,
+    _run_live_platform_worker,
     build_compact_user_payload,
     build_default_model,
 )
 from bhookh.auth.models import DeliveryLocation, Platform
 from bhookh.auth.provider import AuthRequiredError
 from bhookh.config import BhookhSettings
+from bhookh.mcp.client import CartSnapshot
 from bhookh.models.comparison import (
     CouponApplied,
     FoodQuery,
@@ -758,3 +761,131 @@ def test_build_default_model_passes_temperature_zero() -> None:
         "openai:gpt-4o-mini",
         temperature=0,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("platform", "status", "raw_cart_url", "cart_id", "expected_cart_url"),
+    [
+        (
+            Platform.SWIGGY,
+            PlatformQuoteStatus.AVAILABLE,
+            None,
+            "1073673778",
+            "https://www.swiggy.com/checkout",
+        ),
+        (
+            Platform.SWIGGY,
+            PlatformQuoteStatus.AVAILABLE,
+            "https://www.swiggy.com/custom-cart",
+            "1073673778",
+            "https://www.swiggy.com/custom-cart",
+        ),
+        (
+            Platform.SWIGGY,
+            PlatformQuoteStatus.CLOSED,
+            None,
+            "1073673778",
+            None,
+        ),
+        (
+            Platform.SWIGGY,
+            PlatformQuoteStatus.OUT_OF_STOCK,
+            None,
+            "1073673778",
+            None,
+        ),
+        (
+            Platform.SWIGGY,
+            PlatformQuoteStatus.PLATFORM_ERROR,
+            None,
+            "1073673778",
+            None,
+        ),
+        (
+            Platform.SWIGGY,
+            PlatformQuoteStatus.AVAILABLE,
+            None,
+            None,
+            None,
+        ),
+        (
+            Platform.SWIGGY,
+            PlatformQuoteStatus.AVAILABLE,
+            None,
+            "   ",
+            None,
+        ),
+        (
+            Platform.ZOMATO,
+            PlatformQuoteStatus.AVAILABLE,
+            None,
+            "1073673778",
+            None,
+        ),
+    ],
+)
+async def test_run_live_platform_worker_applies_deterministic_swiggy_checkout_fallback(
+    platform: Platform,
+    status: PlatformQuoteStatus,
+    raw_cart_url: str | None,
+    cart_id: str | None,
+    expected_cart_url: str | None,
+) -> None:
+    @asynccontextmanager
+    async def _fake_session(_platform: Platform, settings: BhookhSettings | None = None):
+        del settings
+        yield MagicMock()
+
+    loc = DeliveryLocation(
+        platform=platform,
+        address_id="addr-1",
+        label="Home",
+        is_default=True,
+    )
+    query = FoodQuery(
+        raw_query="Margarita pizza from Grove Pizza",
+        intent=QueryIntent.SPECIFIC_DISH,
+        restaurant_name="Grove Pizza",
+        items=[RequestedItem(name="Margarita pizza")],
+    )
+    quote = (
+        _quote(platform, "Grove Pizzeria", "460.00", cart_url=raw_cart_url)
+        if status is PlatformQuoteStatus.AVAILABLE
+        else PlatformQuote(platform=platform, status=status, restaurant_name="Grove Pizzeria")
+    )
+
+    async def _fake_load_tools(
+        _platform: Platform,
+        _session: object,
+        *,
+        apply_worker_overrides: bool = False,
+        cart_snapshot: CartSnapshot | None = None,
+    ) -> list[object]:
+        del apply_worker_overrides
+        if cart_snapshot is not None:
+            cart_snapshot.cart_id = cart_id
+        return []
+
+    fake_agent = MagicMock()
+    fake_agent.ainvoke = AsyncMock(
+        return_value={"structured_response": SinglePlatformQuoteOutput(quote=quote)}
+    )
+
+    with (
+        patch("bhookh.agent.nodes.open_platform_mcp_session", side_effect=_fake_session),
+        patch("bhookh.agent.nodes._fetch_saved_locations", new=AsyncMock(return_value=[loc])),
+        patch("bhookh.agent.nodes.load_filtered_platform_tools", side_effect=_fake_load_tools),
+        patch("bhookh.agent.nodes.create_agent", return_value=fake_agent),
+    ):
+        worker_out = await _run_live_platform_worker(
+            platform=platform,
+            platform_name=platform.value.title(),
+            parsed_query=query,
+            address_hint="Home",
+            llm=MagicMock(),
+            settings=None,
+        )
+
+    assert worker_out.primary_quote is not None
+    assert worker_out.primary_quote.cart_url == expected_cart_url

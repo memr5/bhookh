@@ -143,7 +143,7 @@ def test_resolve_delivery_location_matches_hint_or_default_or_empty() -> None:
     assert "No saved delivery addresses" in res_empty.warning
 
 
-def test_validate_platform_cart_url_accepts_valid_platform_links() -> None:
+def test_validate_platform_cart_url_accepts_https_links_only() -> None:
     assert (
         validate_platform_cart_url(Platform.SWIGGY, "  https://www.swiggy.com/checkout  ")
         == "https://www.swiggy.com/checkout"
@@ -157,29 +157,20 @@ def test_validate_platform_cart_url_accepts_valid_platform_links() -> None:
         == "https://swiggy.onelink.me/abc123"
     )
     assert (
-        validate_platform_cart_url(Platform.SWIGGY, "swiggy://cart?id=123")
-        == "swiggy://cart?id=123"
+        validate_platform_cart_url(Platform.SWIGGY, "https://partner.example.com/cart")
+        == "https://partner.example.com/cart"
     )
-
     assert (
         validate_platform_cart_url(Platform.ZOMATO, "https://www.zomato.com/cart")
         == "https://www.zomato.com/cart"
-    )
-    assert (
-        validate_platform_cart_url(Platform.ZOMATO, "https://zomato.com/checkout")
-        == "https://zomato.com/checkout"
     )
     assert (
         validate_platform_cart_url(Platform.ZOMATO, "https://zoma.to/cart/abc")
         == "https://zoma.to/cart/abc"
     )
     assert (
-        validate_platform_cart_url(Platform.ZOMATO, "https://zomato.onelink.me/xyz")
-        == "https://zomato.onelink.me/xyz"
-    )
-    assert (
-        validate_platform_cart_url(Platform.ZOMATO, "zomato://cart/checkout")
-        == "zomato://cart/checkout"
+        validate_platform_cart_url(Platform.ZOMATO, "https://any.example.org/checkout?id=1")
+        == "https://any.example.org/checkout?id=1"
     )
 
 
@@ -192,20 +183,18 @@ def test_validate_platform_cart_url_accepts_valid_platform_links() -> None:
         (Platform.SWIGGY, "N/A"),
         (Platform.SWIGGY, "http://www.swiggy.com/checkout"),
         (Platform.SWIGGY, "javascript:alert(1)"),
+        (Platform.SWIGGY, "data:text/html,<script>alert(1)</script>"),
         (Platform.SWIGGY, "file:///etc/passwd"),
-        (Platform.SWIGGY, "https://evil.example/checkout"),
-        (Platform.SWIGGY, "https://evilswiggy.com/checkout"),
-        (Platform.SWIGGY, "https://www.zomato.com/cart"),
-        (Platform.SWIGGY, "zomato://cart"),
+        (Platform.SWIGGY, "swiggy://cart?id=123"),
         (Platform.SWIGGY, "swiggy://"),
-        (Platform.SWIGGY, "https://www.swiggy.com/check out"),
-        (Platform.ZOMATO, "https://www.swiggy.com/checkout"),
-        (Platform.ZOMATO, "https://notzomato.com/cart"),
+        (Platform.SWIGGY, "zomato://cart"),
         (Platform.ZOMATO, "http://www.zomato.com/cart"),
+        (Platform.ZOMATO, "zomato://cart/checkout"),
         (Platform.ZOMATO, "zomato://"),
+        (Platform.ZOMATO, "swiggy://cart"),
     ],
 )
-def test_validate_platform_cart_url_rejects_invalid_or_untrusted_links(
+def test_validate_platform_cart_url_rejects_non_https_links(
     platform: Platform,
     bad_url: str | None,
 ) -> None:
@@ -221,13 +210,21 @@ def test_platform_quote_validates_and_gates_cart_url_by_availability() -> None:
     )
     assert avail.cart_url == "https://www.swiggy.com/checkout"
 
-    sanitized = PlatformQuote(
+    non_https = PlatformQuote(
         platform=Platform.ZOMATO,
         status=PlatformQuoteStatus.AVAILABLE,
         restaurant_name="Meghana Foods",
-        cart_url="https://evil.example/cart",
+        cart_url="zomato://cart/checkout",
     )
-    assert sanitized.cart_url is None
+    assert non_https.cart_url is None
+
+    arbitrary_https = PlatformQuote(
+        platform=Platform.SWIGGY,
+        status=PlatformQuoteStatus.AVAILABLE,
+        restaurant_name="Meghana Foods",
+        cart_url="https://partner.example.com/cart",
+    )
+    assert arbitrary_https.cart_url == "https://partner.example.com/cart"
 
     unavailable = PlatformQuote(
         platform=Platform.SWIGGY,
@@ -318,3 +315,37 @@ def test_landed_cost_burger_king_reconciliation_and_unexplained_diff() -> None:
     dumped = unreconciled.model_dump(mode="json")
     assert dumped["reconciliation_diff_inr"] == "-63.74"
     assert dumped["is_reconciled"] is False
+
+
+@pytest.mark.parametrize(
+    "valid_url",
+    [
+        "https://www.swiggy.com/checkout",
+        "https://swiggy.com/cart",
+        "https://app.swiggy.com/cart?id=42",
+        "https://swiggy.onelink.me/abc123?pid=web&c=food",
+        "https://partner.example.com/cart?id=99",
+    ],
+)
+def test_validate_platform_cart_url_accepts_any_https_swiggy_url(
+    valid_url: str,
+) -> None:
+    assert validate_platform_cart_url(Platform.SWIGGY, valid_url) == valid_url
+    quote = PlatformQuote(
+        platform=Platform.SWIGGY,
+        status=PlatformQuoteStatus.AVAILABLE,
+        cart_url=valid_url,
+    )
+    assert quote.cart_url == valid_url
+
+
+def test_platform_quote_preserves_valid_swiggy_cart_url_with_missing_items() -> None:
+    partial = PlatformQuote(
+        platform=Platform.SWIGGY,
+        status=PlatformQuoteStatus.AVAILABLE,
+        restaurant_name="Meghana Foods",
+        missing_items=["Gulab Jamun"],
+        cart_url="https://swiggy.onelink.me/abc123?cart=1",
+    )
+    assert partial.missing_items == ["Gulab Jamun"]
+    assert partial.cart_url == "https://swiggy.onelink.me/abc123?cart=1"
