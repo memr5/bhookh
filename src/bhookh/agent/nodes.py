@@ -408,8 +408,8 @@ def build_default_model(
     chosen = model_name or resolved.model
     api_key = resolved.provider_api_key(chosen)
     if api_key is not None:
-        return init_chat_model(chosen, api_key=api_key, temperature=0)
-    return init_chat_model(chosen, temperature=0)
+        return init_chat_model(chosen, api_key=api_key)
+    return init_chat_model(chosen)
 
 
 def create_parse_query_node(
