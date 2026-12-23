@@ -22,6 +22,7 @@ from bhookh.models.comparison import (
     PlatformQuoteStatus,
     QueryIntent,
     RequestedItem,
+    ResolvedAddress,
     RestaurantComparison,
 )
 
@@ -67,7 +68,16 @@ def _sample_result() -> ComparisonResult:
             restaurant_name="Meghana Foods",
             items=[RequestedItem(name="Chicken Biryani")],
         ),
-        resolved_address_label="Work",
+        resolved_addresses={
+            Platform.SWIGGY: ResolvedAddress(
+                platform=Platform.SWIGGY,
+                address_id="sw-work-1",
+                badge="work-4k",
+                label="Work",
+                display_name="Work",
+                formatted_address="WeWork Galaxy, Residency Road",
+            ),
+        },
         comparisons=[
             RestaurantComparison(
                 canonical_restaurant_name="Meghana Foods",
@@ -82,26 +92,54 @@ def _sample_result() -> ComparisonResult:
 
 
 def test_compare_cli_json_and_table_contract(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, str | None] = {}
+
     async def _fake_exec(
-        query: str, *, address: str | None = None, model: str | None = None
+        query: str,
+        *,
+        swiggy_address_id: str | None = None,
+        zomato_address_id: str | None = None,
+        address: str | None = None,
+        model: str | None = None,
     ) -> ComparisonResult:
+        captured["swiggy_address_id"] = swiggy_address_id
+        captured["zomato_address_id"] = zomato_address_id
+        captured["address"] = address
         return _sample_result()
 
     monkeypatch.setattr("bhookh.cli.compare_cmd._execute_comparison", _fake_exec)
 
     json_res = runner.invoke(
         app,
-        ["compare", "Chicken Biryani from Meghana Foods", "--address", "Work", "--json"],
+        [
+            "compare",
+            "Chicken Biryani from Meghana Foods",
+            "--swiggy-address",
+            "shantiniketan-4k",
+            "--zomato-address",
+            "belmondo-7m",
+            "--address",
+            "Work",
+            "--json",
+        ],
     )
     assert json_res.exit_code == 0
+    assert captured == {
+        "swiggy_address_id": "shantiniketan-4k",
+        "zomato_address_id": "belmondo-7m",
+        "address": "Work",
+    }
     payload = json.loads(json_res.stdout)
-    assert payload["resolved_address_label"] == "Work"
+    assert "resolved_address_label" not in payload
+    assert payload["resolved_addresses"]["swiggy"]["badge"] == "work-4k"
+    assert payload["ambiguous_addresses"] == {}
     assert payload["comparisons"][0]["swiggy"]["cost"]["final_payable_inr"] == "348.00"
     assert payload["comparisons"][0]["zomato"]["status"] == "auth_required"
 
     table_res = runner.invoke(app, ["compare", "Chicken Biryani from Meghana Foods"])
     assert table_res.exit_code == 0
     assert "Meghana Foods" in table_res.stdout
+    assert "work-4k" in table_res.stdout
     assert "₹348.00" in table_res.stdout
     assert "Partial Availability Notice" in table_res.stdout
     assert "bhookh auth login zomato" in table_res.stdout
@@ -109,7 +147,12 @@ def test_compare_cli_json_and_table_contract(monkeypatch: pytest.MonkeyPatch) ->
 
 def test_compare_cli_read_only_refusal_contract(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _fake_refusal(
-        query: str, *, address: str | None = None, model: str | None = None
+        query: str,
+        *,
+        swiggy_address_id: str | None = None,
+        zomato_address_id: str | None = None,
+        address: str | None = None,
+        model: str | None = None,
     ) -> ComparisonResult:
         return ComparisonResult(
             query=FoodQuery(raw_query=query, intent=QueryIntent.ORDER_ATTEMPT),
@@ -124,21 +167,42 @@ def test_compare_cli_read_only_refusal_contract(monkeypatch: pytest.MonkeyPatch)
     assert "cannot place orders" in res.stdout
 
 
-def test_compare_cli_renders_per_platform_resolved_addresses(
+def test_compare_cli_renders_per_platform_resolved_addresses_with_badges_and_warnings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sample = _sample_result().model_copy(
         update={
-            "resolved_address_label": "Home — Lodha Belmondo",
             "resolved_addresses": {
-                Platform.SWIGGY: "Home — Lodha Belmondo",
-                Platform.ZOMATO: "Other — Lodha Belmondo",
+                Platform.SWIGGY: ResolvedAddress(
+                    platform=Platform.SWIGGY,
+                    address_id="987654321",
+                    badge="shantiniketan-4k",
+                    label="Home",
+                    display_name="Home — Prestige Shantiniketan",
+                    formatted_address="Flat 402, Prestige Shantiniketan",
+                    used_default=False,
+                ),
+                Platform.ZOMATO: ResolvedAddress(
+                    platform=Platform.ZOMATO,
+                    address_id="zm-55512",
+                    badge="belmondo-7m",
+                    label="Other",
+                    display_name="Other — Lodha Belmondo",
+                    formatted_address="Tower 3, Lodha Belmondo",
+                    used_default=True,
+                    warning="Address 'Prestige Shantiniketan' not found; fell back to 'Other — Lodha Belmondo' (belmondo-7m).",
+                ),
             },
         }
     )
 
     async def _fake_exec(
-        query: str, *, address: str | None = None, model: str | None = None
+        query: str,
+        *,
+        swiggy_address_id: str | None = None,
+        zomato_address_id: str | None = None,
+        address: str | None = None,
+        model: str | None = None,
     ) -> ComparisonResult:
         return sample
 
@@ -146,12 +210,157 @@ def test_compare_cli_renders_per_platform_resolved_addresses(
 
     res = runner.invoke(
         app,
-        ["compare", "Chicken Biryani from Meghana Foods", "--address", "Lodha Belmondo"],
+        ["compare", "Chicken Biryani from Meghana Foods", "--address", "Prestige Shantiniketan"],
     )
     assert res.exit_code == 0
     normalized = " ".join(res.stdout.split())
-    assert "Home — Lodha Belmondo" in normalized
+    assert "Home — Prestige Shantiniketan" in normalized
+    assert "shantiniketan-4k" in normalized
     assert "Other — Lodha Belmondo" in normalized
+    assert "belmondo-7m" in normalized
+    assert "(default)" in normalized
+    assert "fell back to" in normalized
+
+
+def test_chat_cli_address_subcommands_and_per_platform_flags(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from bhookh.auth.models import AuthStatus, DeliveryLocation, PlatformAuthReport
+
+    calls: list[dict[str, str | None]] = []
+
+    async def _fake_exec(
+        query: str,
+        *,
+        swiggy_address_id: str | None = None,
+        zomato_address_id: str | None = None,
+        address: str | None = None,
+        model: str | None = None,
+    ) -> ComparisonResult:
+        calls.append(
+            {
+                "query": query,
+                "swiggy_address_id": swiggy_address_id,
+                "zomato_address_id": zomato_address_id,
+                "address": address,
+            }
+        )
+        return _sample_result()
+
+    sw_loc = DeliveryLocation(
+        platform=Platform.SWIGGY,
+        address_id="987654321",
+        label="Home",
+        formatted_address="Flat 402, Prestige Shantiniketan",
+        building_or_society="Prestige Shantiniketan",
+        is_default=True,
+    )
+    fake_auth = AsyncMock()
+    fake_auth.status.return_value = [
+        PlatformAuthReport(
+            platform=Platform.SWIGGY,
+            status=AuthStatus.CONNECTED,
+            mcp_url="https://mcp.swiggy.com/food",
+            saved_addresses_count=1,
+            addresses=[sw_loc],
+        )
+    ]
+
+    monkeypatch.setattr("bhookh.cli.compare_cmd._execute_comparison", _fake_exec)
+    monkeypatch.setattr("bhookh.cli.compare_cmd.AuthService", lambda: fake_auth)
+
+    script = "\n".join(
+        [
+            "Biryani 1",
+            "/address swiggy shantiniketan-4k",
+            "/address zomato belmondo-7m",
+            "/address",
+            "Biryani 2",
+            "/address Work",
+            "Biryani 3",
+            "/address clear",
+            "Biryani 4",
+            "/exit",
+        ]
+    )
+    res = runner.invoke(
+        app,
+        ["chat", "--swiggy-address", "initial-sw", "--zomato-address", "initial-zm"],
+        input=script + "\n",
+    )
+    assert res.exit_code == 0
+    assert calls == [
+        {
+            "query": "Biryani 1",
+            "swiggy_address_id": "initial-sw",
+            "zomato_address_id": "initial-zm",
+            "address": None,
+        },
+        {
+            "query": "Biryani 2",
+            "swiggy_address_id": "shantiniketan-4k",
+            "zomato_address_id": "belmondo-7m",
+            "address": None,
+        },
+        {
+            "query": "Biryani 3",
+            "swiggy_address_id": None,
+            "zomato_address_id": None,
+            "address": "Work",
+        },
+        {
+            "query": "Biryani 4",
+            "swiggy_address_id": None,
+            "zomato_address_id": None,
+            "address": None,
+        },
+    ]
+    assert "Badge" in res.stdout
+    assert sw_loc.badge in res.stdout
+    assert "bhookh[sw:shantiniketan-4k,zm:belmondo-7m]>" in res.stdout
+    assert "bhookh[hint:Work]>" in res.stdout
+
+
+def test_chat_cli_address_change_clears_pending_clarification_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queries: list[str] = []
+
+    async def _fake_exec(
+        query: str,
+        *,
+        swiggy_address_id: str | None = None,
+        zomato_address_id: str | None = None,
+        address: str | None = None,
+        model: str | None = None,
+    ) -> ComparisonResult:
+        queries.append(query)
+        if len(queries) == 1:
+            return ComparisonResult(
+                query=FoodQuery(raw_query=query, intent=QueryIntent.SPECIFIC_DISH),
+                clarification_needed=True,
+                clarification_question="Saved Swiggy Food address 'stale-1' no longer exists.",
+            )
+        return _sample_result()
+
+    monkeypatch.setattr("bhookh.cli.compare_cmd._execute_comparison", _fake_exec)
+
+    script = "\n".join(
+        [
+            "Biryani from Meghana Foods",
+            "/address swiggy shantiniketan-4k",
+            "Biryani from Meghana Foods",
+            "/exit",
+        ]
+    )
+    res = runner.invoke(app, ["chat", "--swiggy-address", "stale-1"], input=script + "\n")
+    assert res.exit_code == 0
+    assert queries == [
+        "Biryani from Meghana Foods",
+        "Biryani from Meghana Foods",
+    ]
 
 
 @pytest.mark.use_real_dotenv
@@ -168,7 +377,12 @@ def test_compare_cli_flag_overrides_shell_and_dotenv_model(
     captured: dict[str, str | None] = {}
 
     async def _fake_exec(
-        query: str, *, address: str | None = None, model: str | None = None
+        query: str,
+        *,
+        swiggy_address_id: str | None = None,
+        zomato_address_id: str | None = None,
+        address: str | None = None,
+        model: str | None = None,
     ) -> ComparisonResult:
         captured["cli_model"] = model
         captured["env_model"] = get_settings().model
@@ -218,7 +432,7 @@ def test_compare_cli_renders_cart_links_for_both_apps_with_osc8_and_raw_urls() -
     )
     result = ComparisonResult(
         query=_sample_result().query,
-        resolved_address_label="Work",
+        resolved_addresses=_sample_result().resolved_addresses,
         comparisons=[
             RestaurantComparison(
                 canonical_restaurant_name="Meghana Foods",
@@ -300,7 +514,12 @@ def test_compare_cli_renders_unavailable_missing_link_and_partial_cart_states() 
 
 def test_compare_cli_json_exposes_cart_url_or_null(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _fake_exec(
-        query: str, *, address: str | None = None, model: str | None = None
+        query: str,
+        *,
+        swiggy_address_id: str | None = None,
+        zomato_address_id: str | None = None,
+        address: str | None = None,
+        model: str | None = None,
     ) -> ComparisonResult:
         return _sample_result()
 
@@ -437,7 +656,12 @@ def test_compare_cli_renders_reconciliation_rows_and_json_fields(
 
     # JSON output exposes reconciliation fields
     async def _fake_exec(
-        query: str, *, address: str | None = None, model: str | None = None
+        query: str,
+        *,
+        swiggy_address_id: str | None = None,
+        zomato_address_id: str | None = None,
+        address: str | None = None,
+        model: str | None = None,
     ) -> ComparisonResult:
         return result
 

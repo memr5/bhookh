@@ -41,6 +41,7 @@ from bhookh.models.comparison import (
     PlatformQuote,
     PlatformQuoteStatus,
     QueryIntent,
+    ResolvedAddress,
     RestaurantComparison,
     compute_winner_and_savings,
     detect_variant_mismatches,
@@ -170,13 +171,15 @@ class PlatformWorkerOutput(BaseModel):
     """Structured response produced by a platform tool-calling worker.
 
     Attributes:
-        resolved_address_label: Disambiguated saved delivery address display name used during lookup.
-        address_clarification: Optional disambiguation prompt when ``address_hint`` matched 2+ addresses.
+        resolved_address: Structured resolved delivery address used during lookup.
+        ambiguous_addresses: Matching candidate addresses when ``address_hint`` matched 2+ entries.
+        address_clarification: Optional disambiguation or stale-ID reselection prompt.
         primary_quote: Primary platform quote for specific-dish or multi-item queries.
         candidates: Candidate quotes for craving-discovery queries.
     """
 
-    resolved_address_label: str | None = None
+    resolved_address: ResolvedAddress | None = None
+    ambiguous_addresses: list[DeliveryLocation] = Field(default_factory=list)
     address_clarification: str | None = None
     primary_quote: PlatformQuote | None = None
     candidates: list[PlatformQuote] = Field(default_factory=list)
@@ -210,41 +213,41 @@ def build_compact_user_payload(
 
 def _convert_worker_output(
     structured: Any,
-    resolved_address_label: str,
+    resolved_address: ResolvedAddress,
 ) -> PlatformWorkerOutput:
     """Convert a slim or full worker structured response into ``PlatformWorkerOutput``.
 
     Args:
         structured: ``SinglePlatformQuoteOutput``, ``CravingCandidatesOutput``, or
             ``PlatformWorkerOutput`` returned by ``create_agent``.
-        resolved_address_label: Display name of the delivery address used for the lookup.
+        resolved_address: Structured resolved delivery address used for the lookup.
 
     Returns:
-        Normalized ``PlatformWorkerOutput`` with ``resolved_address_label`` populated.
+        Normalized ``PlatformWorkerOutput`` with ``resolved_address`` populated.
     """
     if isinstance(structured, SinglePlatformQuoteOutput):
         return PlatformWorkerOutput(
-            resolved_address_label=resolved_address_label,
+            resolved_address=resolved_address,
             primary_quote=structured.quote,
             candidates=[],
         )
     if isinstance(structured, CravingCandidatesOutput):
         return PlatformWorkerOutput(
-            resolved_address_label=resolved_address_label,
+            resolved_address=resolved_address,
             primary_quote=None,
             candidates=list(structured.candidates),
         )
     if isinstance(structured, PlatformWorkerOutput):
-        structured.resolved_address_label = resolved_address_label
+        structured.resolved_address = resolved_address
         return structured
     out = PlatformWorkerOutput.model_validate(structured)
-    out.resolved_address_label = resolved_address_label
+    out.resolved_address = resolved_address
     return out
 
 
 QueryParserFn = Callable[[str], Awaitable[FoodQuery]]
 PlatformFetcherFn = Callable[
-    [Platform, FoodQuery, str | None],
+    [Platform, FoodQuery, str | None, str | None],
     Awaitable[PlatformWorkerOutput],
 ]
 
@@ -478,8 +481,14 @@ def create_platform_node(
     """
     quote_key = "swiggy_quote" if platform is Platform.SWIGGY else "zomato_quote"
     candidates_key = "swiggy_candidates" if platform is Platform.SWIGGY else "zomato_candidates"
+    explicit_id_key = "swiggy_address_id" if platform is Platform.SWIGGY else "zomato_address_id"
     resolved_addr_key = (
         "swiggy_resolved_address" if platform is Platform.SWIGGY else "zomato_resolved_address"
+    )
+    ambiguous_key = (
+        "swiggy_ambiguous_addresses"
+        if platform is Platform.SWIGGY
+        else "zomato_ambiguous_addresses"
     )
     clarification_key = (
         "swiggy_address_clarification"
@@ -498,16 +507,25 @@ def create_platform_node(
             )
             return {quote_key: err_quote, candidates_key: []}
 
-        address_hint = state.get("address_override") or parsed_query.address_hint
+        explicit_address_id = (str(state.get(explicit_id_key) or "")).strip() or None
+        hint_override = (str(state.get("address_hint_override") or "")).strip() or None
+        in_query_hint = (parsed_query.address_hint or "").strip() or None
+        address_hint = hint_override or in_query_hint
 
         try:
             if fetcher is not None:
-                worker_out = await fetcher(platform, parsed_query, address_hint)
+                worker_out = await fetcher(
+                    platform,
+                    parsed_query,
+                    explicit_address_id,
+                    address_hint,
+                )
             else:
                 worker_out = await _run_live_platform_worker(
                     platform=platform,
                     platform_name=platform_name,
                     parsed_query=parsed_query,
+                    explicit_address_id=explicit_address_id,
                     address_hint=address_hint,
                     llm=llm or build_default_model(model_name=model_name, settings=settings),
                     settings=settings,
@@ -517,9 +535,10 @@ def create_platform_node(
                 quote_key: worker_out.primary_quote,
                 candidates_key: worker_out.candidates,
             }
-            if worker_out.resolved_address_label:
-                update[resolved_addr_key] = worker_out.resolved_address_label
-                update["resolved_address_label"] = worker_out.resolved_address_label
+            if worker_out.resolved_address is not None:
+                update[resolved_addr_key] = worker_out.resolved_address
+            if worker_out.ambiguous_addresses:
+                update[ambiguous_key] = list(worker_out.ambiguous_addresses)
             if worker_out.address_clarification:
                 update[clarification_key] = worker_out.address_clarification
             return update
@@ -537,7 +556,8 @@ async def _run_live_platform_worker(
     platform: Platform,
     platform_name: str,
     parsed_query: FoodQuery,
-    address_hint: str | None,
+    explicit_address_id: str | None = None,
+    address_hint: str | None = None,
     llm: BaseChatModel,
     settings: BhookhSettings | None,
 ) -> PlatformWorkerOutput:
@@ -547,18 +567,30 @@ async def _run_live_platform_worker(
         platform: Target platform.
         platform_name: Human-readable platform display name.
         parsed_query: Parsed user query.
-        address_hint: Optional address label preference.
+        explicit_address_id: Optional explicit native platform address ID or badge.
+        address_hint: Optional free-text address preference.
         llm: LangChain chat model bound to filtered MCP tools.
         settings: Optional runtime settings.
 
     Returns:
-        Structured ``PlatformWorkerOutput`` containing quotes and resolved address label.
+        Structured ``PlatformWorkerOutput`` containing quotes and resolved address metadata.
     """
     async with open_platform_mcp_session(platform, settings=settings) as session:
         locations = await _fetch_saved_locations(platform, session)
-        selection = resolve_delivery_location(locations, address_hint)
+        selection = resolve_delivery_location(
+            locations,
+            address_id=explicit_address_id,
+            address_hint=address_hint,
+        )
+        if selection.stale_address_id:
+            return PlatformWorkerOutput(
+                address_clarification=selection.warning,
+                primary_quote=None,
+                candidates=[],
+            )
         if selection.ambiguous_candidates:
             return PlatformWorkerOutput(
+                ambiguous_addresses=list(selection.ambiguous_candidates),
                 address_clarification=selection.warning,
                 primary_quote=None,
                 candidates=[],
@@ -573,6 +605,17 @@ async def _run_live_platform_worker(
                 ),
                 candidates=[],
             )
+
+        resolved_addr = ResolvedAddress(
+            platform=platform,
+            address_id=selected_loc.address_id,
+            badge=selected_loc.badge,
+            label=selected_loc.label,
+            display_name=selected_loc.display_name,
+            formatted_address=selected_loc.formatted_address,
+            used_default=selection.used_default,
+            warning=selection.warning,
+        )
 
         cart_snapshot = CartSnapshot()
         tools = await load_filtered_platform_tools(
@@ -605,7 +648,7 @@ async def _run_live_platform_worker(
         agent_result = await agent.ainvoke({"messages": [HumanMessage(content=user_payload)]})
         structured = agent_result.get("structured_response")
         if structured is not None:
-            worker_out = _convert_worker_output(structured, selected_loc.display_name)
+            worker_out = _convert_worker_output(structured, resolved_addr)
             if (
                 platform is Platform.SWIGGY
                 and worker_out.primary_quote is not None
@@ -618,7 +661,7 @@ async def _run_live_platform_worker(
             return worker_out
 
         return PlatformWorkerOutput(
-            resolved_address_label=selected_loc.display_name,
+            resolved_address=resolved_addr,
             primary_quote=PlatformQuote(
                 platform=platform,
                 status=PlatformQuoteStatus.PLATFORM_ERROR,
@@ -778,24 +821,22 @@ def synthesize_node(state: dict[str, Any]) -> dict[str, Any]:
         raw_query=str(state.get("raw_query", "unknown")),
         intent=QueryIntent.SPECIFIC_DISH,
     )
-    resolved_addresses: dict[Platform, str] = {}
-    if state.get("swiggy_resolved_address"):
-        resolved_addresses[Platform.SWIGGY] = str(state["swiggy_resolved_address"])
-    if state.get("zomato_resolved_address"):
-        resolved_addresses[Platform.ZOMATO] = str(state["zomato_resolved_address"])
+    resolved_addresses: dict[Platform, ResolvedAddress] = {}
+    if isinstance(state.get("swiggy_resolved_address"), ResolvedAddress):
+        resolved_addresses[Platform.SWIGGY] = state["swiggy_resolved_address"]
+    if isinstance(state.get("zomato_resolved_address"), ResolvedAddress):
+        resolved_addresses[Platform.ZOMATO] = state["zomato_resolved_address"]
 
-    resolved_address = (
-        state.get("resolved_address_label")
-        or resolved_addresses.get(Platform.SWIGGY)
-        or resolved_addresses.get(Platform.ZOMATO)
-        or state.get("address_override")
-    )
+    ambiguous_addresses: dict[Platform, list[DeliveryLocation]] = {}
+    if state.get("swiggy_ambiguous_addresses"):
+        ambiguous_addresses[Platform.SWIGGY] = list(state["swiggy_ambiguous_addresses"])
+    if state.get("zomato_ambiguous_addresses"):
+        ambiguous_addresses[Platform.ZOMATO] = list(state["zomato_ambiguous_addresses"])
 
     if parsed_query.intent is QueryIntent.ORDER_ATTEMPT:
         return {
             "result": ComparisonResult(
                 query=parsed_query,
-                resolved_address_label=resolved_address,
                 resolved_addresses=resolved_addresses,
                 comparisons=[],
                 read_only_refusal=READ_ONLY_REFUSAL_MESSAGE,
@@ -816,15 +857,25 @@ def synthesize_node(state: dict[str, Any]) -> dict[str, Any]:
     if state.get("zomato_address_clarification"):
         address_clarifications.append(f"Zomato: {state['zomato_address_clarification']}")
 
-    if address_clarifications:
+    has_any_quote_or_candidates = bool(
+        swiggy_quote is not None
+        or zomato_quote is not None
+        or swiggy_candidates
+        or zomato_candidates
+    )
+    address_clarification_question = (
+        "\n".join(address_clarifications) if address_clarifications else None
+    )
+
+    if address_clarifications and (ambiguous_addresses or not has_any_quote_or_candidates):
         return {
             "result": ComparisonResult(
                 query=parsed_query,
-                resolved_address_label=resolved_address,
                 resolved_addresses=resolved_addresses,
+                ambiguous_addresses=ambiguous_addresses,
                 comparisons=[],
                 clarification_needed=True,
-                clarification_question="\n".join(address_clarifications),
+                clarification_question=address_clarification_question,
                 partial_availability_notices=notices,
                 disclaimer=DEFAULT_DISCLAIMER,
             )
@@ -832,12 +883,14 @@ def synthesize_node(state: dict[str, Any]) -> dict[str, Any]:
 
     if parsed_query.intent is QueryIntent.CRAVING_DISCOVERY:
         comparisons = _pair_craving_candidates(parsed_query, swiggy_candidates, zomato_candidates)
-        clarification_q = _needs_clarification(parsed_query, comparisons)
+        clarification_q = address_clarification_question or _needs_clarification(
+            parsed_query, comparisons
+        )
         return {
             "result": ComparisonResult(
                 query=parsed_query,
-                resolved_address_label=resolved_address,
                 resolved_addresses=resolved_addresses,
+                ambiguous_addresses=ambiguous_addresses,
                 comparisons=comparisons,
                 clarification_needed=clarification_q is not None,
                 clarification_question=clarification_q,
@@ -850,12 +903,20 @@ def synthesize_node(state: dict[str, Any]) -> dict[str, Any]:
     effective_swiggy = swiggy_quote or PlatformQuote(
         platform=Platform.SWIGGY,
         status=PlatformQuoteStatus.PLATFORM_ERROR,
-        status_reason="No response received from Swiggy Food worker.",
+        status_reason=(
+            str(state["swiggy_address_clarification"])
+            if state.get("swiggy_address_clarification")
+            else "No response received from Swiggy Food worker."
+        ),
     )
     effective_zomato = zomato_quote or PlatformQuote(
         platform=Platform.ZOMATO,
         status=PlatformQuoteStatus.PLATFORM_ERROR,
-        status_reason="No response received from Zomato worker.",
+        status_reason=(
+            str(state["zomato_address_clarification"])
+            if state.get("zomato_address_clarification")
+            else "No response received from Zomato worker."
+        ),
     )
 
     canonical_name = (
@@ -881,9 +942,11 @@ def synthesize_node(state: dict[str, Any]) -> dict[str, Any]:
     return {
         "result": ComparisonResult(
             query=parsed_query,
-            resolved_address_label=resolved_address,
             resolved_addresses=resolved_addresses,
+            ambiguous_addresses=ambiguous_addresses,
             comparisons=[comparison],
+            clarification_needed=address_clarification_question is not None,
+            clarification_question=address_clarification_question,
             partial_availability_notices=notices,
             disclaimer=DEFAULT_DISCLAIMER,
         )

@@ -8,6 +8,7 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.text import Text
 
 from bhookh.agent.graph import run_comparison
 from bhookh.auth.service import AuthService
@@ -22,6 +23,8 @@ from bhookh.models.comparison import ComparisonResult
 async def _execute_comparison(
     query: str,
     *,
+    swiggy_address_id: str | None = None,
+    zomato_address_id: str | None = None,
     address: str | None = None,
     model: str | None = None,
 ) -> ComparisonResult:
@@ -29,13 +32,48 @@ async def _execute_comparison(
 
     Args:
         query: Natural-language food query.
-        address: Optional saved address label override.
+        swiggy_address_id: Optional explicit Swiggy Food saved address selector (badge or ID).
+        zomato_address_id: Optional explicit Zomato saved address selector (badge or ID).
+        address: Optional cross-platform free-text address hint override.
         model: Optional LLM model override.
 
     Returns:
         Structured ``ComparisonResult``.
     """
-    return await run_comparison(query, address_override=address, model_name=model)
+    return await run_comparison(
+        query,
+        swiggy_address_id=swiggy_address_id,
+        zomato_address_id=zomato_address_id,
+        address_hint_override=address,
+        model_name=model,
+    )
+
+
+def _format_chat_prompt(
+    swiggy_address: str | None,
+    zomato_address: str | None,
+    address_hint: str | None,
+) -> str:
+    """Build the interactive chat prompt reflecting active address selectors.
+
+    Args:
+        swiggy_address: Active explicit Swiggy Food address selector, if set.
+        zomato_address: Active explicit Zomato address selector, if set.
+        address_hint: Active shared free-text address hint, if set.
+
+    Returns:
+        Concise prompt prefix string such as ``bhookh[sw:shantiniketan-4k]> ``.
+    """
+    parts: list[str] = []
+    if swiggy_address:
+        parts.append(f"sw:{swiggy_address}")
+    if zomato_address:
+        parts.append(f"zm:{zomato_address}")
+    if parts:
+        return f"bhookh[{','.join(parts)}]> "
+    if address_hint:
+        return f"bhookh[hint:{address_hint}]> "
+    return "bhookh> "
 
 
 def compare_command(
@@ -45,13 +83,27 @@ def compare_command(
             help="Natural-language food query (e.g. 'Chicken Biryani from Meghana Foods').",
         ),
     ],
+    swiggy_address: Annotated[
+        str | None,
+        typer.Option(
+            "--swiggy-address",
+            help="Explicit Swiggy Food saved address selector (badge or native address ID).",
+        ),
+    ] = None,
+    zomato_address: Annotated[
+        str | None,
+        typer.Option(
+            "--zomato-address",
+            help="Explicit Zomato saved address selector (badge or native address ID).",
+        ),
+    ] = None,
     address: Annotated[
         str | None,
         typer.Option(
             "--address",
             help=(
-                "Explicit saved delivery address selector: label (e.g. 'Work', 'Home'), "
-                "building/society name, street substring, or address ID."
+                "Explicit cross-platform free-text address hint: label (e.g. 'Work', 'Home'), "
+                "building/society name, street substring, badge, or address ID."
             ),
         ),
     ] = None,
@@ -74,7 +126,9 @@ def compare_command(
 
     Args:
         query: Natural-language food comparison query.
-        address: Optional saved address label override.
+        swiggy_address: Optional explicit Swiggy Food address selector (badge or ID).
+        zomato_address: Optional explicit Zomato address selector (badge or ID).
+        address: Optional cross-platform free-text address hint.
         model: Optional LLM model override.
         as_json: If ``True``, print machine-readable JSON.
 
@@ -83,7 +137,15 @@ def compare_command(
     """
     console = Console()
     try:
-        result = asyncio.run(_execute_comparison(query, address=address, model=model))
+        result = asyncio.run(
+            _execute_comparison(
+                query,
+                swiggy_address_id=swiggy_address,
+                zomato_address_id=zomato_address,
+                address=address,
+                model=model,
+            )
+        )
     # Top-level CLI boundary: surface unexpected workflow/LLM errors cleanly without a raw traceback.
     except Exception as exc:
         console.print(f"[bold red]Comparison failed:[/bold red] {exc}")
@@ -96,13 +158,27 @@ def compare_command(
 
 
 def chat_command(
+    swiggy_address: Annotated[
+        str | None,
+        typer.Option(
+            "--swiggy-address",
+            help="Initial explicit Swiggy Food saved address selector (badge or native ID).",
+        ),
+    ] = None,
+    zomato_address: Annotated[
+        str | None,
+        typer.Option(
+            "--zomato-address",
+            help="Initial explicit Zomato saved address selector (badge or native ID).",
+        ),
+    ] = None,
     address: Annotated[
         str | None,
         typer.Option(
             "--address",
             help=(
-                "Initial saved delivery address selector (label, building/society name, or ID) "
-                "for the chat session."
+                "Initial cross-platform free-text address hint (label, building/society, "
+                "badge, or ID) for the chat session."
             ),
         ),
     ] = None,
@@ -116,27 +192,32 @@ def chat_command(
 ) -> None:
     """Start an interactive multi-turn food price comparison REPL.
 
-    Supports built-in commands: ``/auth``, ``/address``, ``/address <label-or-building>``,
-    and ``/exit``.
+    Supports built-in commands: ``/auth``, ``/address``, ``/address swiggy <badge|id>``,
+    ``/address zomato <badge|id>``, ``/address clear``, ``/address <hint>``, and ``/exit``.
 
     Args:
-        address: Initial saved delivery address selector.
+        swiggy_address: Initial explicit Swiggy Food saved address selector.
+        zomato_address: Initial explicit Zomato saved address selector.
+        address: Initial shared free-text address hint.
         model: Optional LLM model override.
     """
     console = Console()
-    current_address = address
+    current_swiggy = swiggy_address.strip() if swiggy_address and swiggy_address.strip() else None
+    current_zomato = zomato_address.strip() if zomato_address and zomato_address.strip() else None
+    current_hint = address.strip() if address and address.strip() else None
     pending_context: str | None = None
 
     console.print(
         "[bold cyan]bhookh chat[/bold cyan] — Type a food query to compare Swiggy vs Zomato.\n"
         "Commands: [bold]/auth[/bold], [bold]/address[/bold] (list), "
-        "[bold]/address <label-or-building>[/bold], [bold]/exit[/bold]"
+        "[bold]/address swiggy <badge|id>[/bold], [bold]/address zomato <badge|id>[/bold], "
+        "[bold]/address <hint>[/bold], [bold]/address clear[/bold], [bold]/exit[/bold]"
     )
 
     while True:
-        prompt_prefix = f"bhookh[{current_address}]> " if current_address else "bhookh> "
+        prompt_prefix = _format_chat_prompt(current_swiggy, current_zomato, current_hint)
         try:
-            raw = console.input(f"[bold green]{prompt_prefix}[/bold green]").strip()
+            raw = console.input(Text(prompt_prefix, style="bold green")).strip()
         except (EOFError, KeyboardInterrupt):
             console.print("\nGoodbye!")
             break
@@ -150,11 +231,13 @@ def chat_command(
             reports = asyncio.run(AuthService().status(offline=False))
             render_auth_reports(reports, console=console)
             continue
-        if raw.lower().startswith("/address"):
-            parts = raw.split(maxsplit=1)
-            if len(parts) < 2 or not parts[1].strip():
+        if raw.lower() == "/address" or raw.lower().startswith("/address "):
+            parts = raw.split(maxsplit=2)
+            if len(parts) < 2:
                 console.print(
-                    f"Current address override: {current_address or '(platform default)'}"
+                    f"Active address selectors — Swiggy: [bold]{current_swiggy or 'default'}[/bold] | "
+                    f"Zomato: [bold]{current_zomato or 'default'}[/bold] | "
+                    f"Shared hint: [bold]{current_hint or 'none'}[/bold]"
                 )
                 try:
                     reports = asyncio.run(AuthService().status(offline=False))
@@ -162,9 +245,34 @@ def chat_command(
                 # Keep the interactive REPL alive if address fetching fails unexpectedly.
                 except Exception as exc:
                     console.print(f"[bold red]Could not list saved addresses:[/bold red] {exc}")
+            elif parts[1].lower() == "clear" and len(parts) == 2:
+                current_swiggy = None
+                current_zomato = None
+                current_hint = None
+                pending_context = None
+                console.print("Cleared all address overrides (using platform defaults).")
+            elif parts[1].lower() in {"swiggy", "zomato"}:
+                platform_key = parts[1].lower()
+                if len(parts) < 3 or not parts[2].strip():
+                    console.print(f"[yellow]Usage:[/yellow] /address {platform_key} <badge-or-id>")
+                else:
+                    selector = parts[2].strip()
+                    if platform_key == "swiggy":
+                        current_swiggy = selector
+                    else:
+                        current_zomato = selector
+                    current_hint = None
+                    pending_context = None
+                    console.print(
+                        f"{platform_key.title()} delivery address set to: [bold]{selector}[/bold]"
+                    )
             else:
-                current_address = parts[1].strip()
-                console.print(f"Delivery address switched to: [bold]{current_address}[/bold]")
+                hint_value = raw.split(maxsplit=1)[1].strip()
+                current_swiggy = None
+                current_zomato = None
+                current_hint = hint_value
+                pending_context = None
+                console.print(f"Shared delivery address hint set to: [bold]{current_hint}[/bold]")
             continue
 
         effective_query = f"{pending_context} {raw}".strip() if pending_context else raw
@@ -172,7 +280,9 @@ def chat_command(
             result = asyncio.run(
                 _execute_comparison(
                     effective_query,
-                    address=current_address,
+                    swiggy_address_id=current_swiggy,
+                    zomato_address_id=current_zomato,
+                    address=current_hint,
                     model=model,
                 )
             )

@@ -201,6 +201,7 @@
     <section id="clarification-card" class="clarification-card hidden" role="region" aria-label="Clarification needed">
       <div class="banner-title">Quick clarification needed</div>
       <p id="clarification-question" class="banner-body"></p>
+      <div id="clarification-candidates" class="clarification-candidates hidden"></div>
       <form id="clarification-form" class="clarification-form" novalidate>
         <input id="clarification-input" class="field-input" type="text" autocomplete="off" placeholder="Type your answer…">
         <button class="btn-primary btn-sm" type="submit">Send</button>
@@ -261,7 +262,6 @@
   </div>
   <div class="sheet-body">
     <div id="refresh-warning" class="banner banner-amber hidden" role="status"></div>
-    <div id="sheet-align-card" class="align-card hidden"></div>
     <div class="sheet-block">
       <div class="section-row">
         <h3 class="sheet-section-title">Platform connections</h3>
@@ -271,20 +271,20 @@
     </div>
     <div class="sheet-block">
       <h3 class="sheet-section-title">Saved addresses</h3>
-      <button id="use-default-address" class="address-option" type="button">
-        <span class="address-opt-title">Platform default</span>
-        <span class="address-opt-desc">Use each platform's default saved location</span>
-      </button>
+      <p class="sheet-help">Pick a saved address for Swiggy Food and Zomato independently, or leave either on platform default.</p>
       <div id="saved-addresses-list" class="saved-addresses-list"></div>
     </div>
     <div class="sheet-block">
       <label for="custom-address-input" class="sheet-section-title">Custom address selector</label>
-      <p class="sheet-help">Enter a label, building/society name, street substring, or address ID.</p>
+      <p class="sheet-help">Enter a badge, label, building/society name, street substring, or address ID (e.g. shantiniketan-4k, Work, or Prestige Shantiniketan).</p>
       <form id="custom-address-form" class="custom-address-form" novalidate>
-        <input id="custom-address-input" class="field-input" type="text" placeholder="e.g. Prestige Shantiniketan or Home">
+        <input id="custom-address-input" class="field-input" type="text" placeholder="e.g. shantiniketan-4k, Work, or Prestige Shantiniketan">
         <button class="btn-primary btn-sm" type="submit">Use</button>
       </form>
     </div>
+  </div>
+  <div class="sheet-footer sheet-footer-single">
+    <button id="address-sheet-done" class="btn-primary" type="button" data-close-sheet="address-sheet">Done</button>
   </div>
 </aside>
 

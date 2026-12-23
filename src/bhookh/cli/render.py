@@ -116,6 +116,7 @@ def render_saved_addresses(
     out = console or Console()
     table = Table(title=title, show_lines=True)
     table.add_column("Platform", style="bold")
+    table.add_column("Badge", style="bold magenta", no_wrap=True)
     table.add_column("Label", style="cyan")
     table.add_column("Building / Society", style="bold green")
     table.add_column("Full Address")
@@ -124,6 +125,7 @@ def render_saved_addresses(
 
     row_count = 0
     notices: list[str] = []
+    sample_badge: str | None = None
     sample_building: str | None = None
 
     for report in reports:
@@ -136,10 +138,13 @@ def render_saved_addresses(
             notices.append(f"{display}: No saved delivery addresses found.")
             continue
         for loc in report.addresses:
+            if sample_badge is None and loc.badge:
+                sample_badge = loc.badge
             if sample_building is None and loc.building_or_society:
                 sample_building = loc.building_or_society
             table.add_row(
                 display,
+                loc.badge,
                 loc.label,
                 loc.building_or_society or "-",
                 loc.formatted_address or "-",
@@ -150,11 +155,15 @@ def render_saved_addresses(
 
     if row_count > 0:
         out.print(table)
-        example = sample_building or "Prestige Shantiniketan"
+        badge_example = sample_badge or "shantiniketan-4k"
+        hint_example = sample_building or "Prestige Shantiniketan"
         out.print(
-            f"[dim]Tip: pass a building/society name with[/dim] "
-            f'[bold]bhookh compare --address "{example}" "<query>"[/bold] '
-            f"[dim]or[/dim] [bold]/address {example}[/bold] [dim]in bhookh chat.[/dim]"
+            f"[dim]Tip: target a platform with[/dim] "
+            f"[bold]bhookh compare --swiggy-address {badge_example} "
+            f'--zomato-address <badge> "<query>"[/bold], '
+            f'[dim]pass a shared hint with[/dim] [bold]--address "{hint_example}"[/bold], '
+            f"[dim]or run[/dim] [bold]/address swiggy {badge_example}[/bold] "
+            f"[dim]in bhookh chat.[/dim]"
         )
 
     if notices:
@@ -473,17 +482,20 @@ def render_comparison_result(
         return
 
     if result.resolved_addresses:
-        unique_addrs = list(dict.fromkeys(result.resolved_addresses.values()))
-        if len(unique_addrs) == 1:
-            out.print(f"[dim]Delivery Address:[/dim] [bold]{unique_addrs[0]}[/bold]")
-        else:
-            parts = [
-                f"{_PLATFORM_DISPLAY.get(plat, plat.value.title())}: [bold]{addr}[/bold]"
-                for plat, addr in result.resolved_addresses.items()
-            ]
-            out.print(f"[dim]Delivery Address:[/dim] {' | '.join(parts)}")
-    elif result.resolved_address_label:
-        out.print(f"[dim]Delivery Address:[/dim] [bold]{result.resolved_address_label}[/bold]")
+        parts: list[str] = []
+        warnings: list[str] = []
+        for plat, addr in result.resolved_addresses.items():
+            plat_name = _PLATFORM_DISPLAY.get(plat, plat.value.title())
+            default_tag = " [dim](default)[/dim]" if addr.used_default else ""
+            parts.append(
+                f"{plat_name}: [bold]{addr.display_name}[/bold] "
+                f"[cyan]({addr.badge})[/cyan]{default_tag}"
+            )
+            if addr.warning:
+                warnings.append(f"{plat_name}: {addr.warning}")
+        out.print(f"[dim]Delivery Address:[/dim] {' | '.join(parts)}")
+        for warning in warnings:
+            out.print(f"[bold yellow]Address Warning:[/bold yellow] {warning}")
 
     if result.clarification_needed and result.clarification_question:
         out.print(

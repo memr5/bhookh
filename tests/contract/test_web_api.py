@@ -22,6 +22,7 @@ from bhookh.models.comparison import (
     PlatformQuoteStatus,
     QueryIntent,
     RequestedItem,
+    ResolvedAddress,
     RestaurantComparison,
 )
 from bhookh.web.app import create_web_app
@@ -187,8 +188,27 @@ def test_compare_happy_path_streams_sse_with_exact_decimal_strings() -> None:
     )
     result = ComparisonResult(
         query=parsed,
-        resolved_address_label="Home — Prestige Shantiniketan",
-        resolved_addresses={Platform.SWIGGY: "Home", Platform.ZOMATO: "Home"},
+        resolved_addresses={
+            Platform.SWIGGY: ResolvedAddress(
+                platform=Platform.SWIGGY,
+                address_id="987654321",
+                badge="shantiniketan-4k",
+                label="Home",
+                display_name="Home — Prestige Shantiniketan",
+                formatted_address="Flat 402, Prestige Shantiniketan, Whitefield",
+                used_default=False,
+            ),
+            Platform.ZOMATO: ResolvedAddress(
+                platform=Platform.ZOMATO,
+                address_id="zm-55512",
+                badge="belmondo-7m",
+                label="Home",
+                display_name="Home — Lodha Belmondo",
+                formatted_address="Tower 3, Lodha Belmondo, Pune",
+                used_default=True,
+                warning="Address 'Prestige Shantiniketan' not found; fell back to 'Home — Lodha Belmondo' (belmondo-7m).",
+            ),
+        },
         comparisons=[
             RestaurantComparison(
                 canonical_restaurant_name="Meghana Foods",
@@ -215,13 +235,18 @@ def test_compare_happy_path_streams_sse_with_exact_decimal_strings() -> None:
         "/api/compare",
         json={
             "query": "Chicken Biryani from Meghana Foods",
-            "address": "Home",
+            "addresses": {"swiggy": "987654321", "zomato": None},
+            "address_hint": None,
             "filters": {"dietary": "non_veg", "max_budget_inr": "500.00", "fast_delivery": True},
         },
     )
     assert resp.status_code == 200
     assert "text/event-stream" in resp.headers["content-type"]
     assert resp.headers["cache-control"] == "no-store"
+    assert fake_graph.received_state is not None
+    assert fake_graph.received_state["swiggy_address_id"] == "987654321"
+    assert fake_graph.received_state["zomato_address_id"] is None
+    assert fake_graph.received_state["address_hint_override"] is None
 
     events = _parse_sse_events(resp.text)
     assert [e[0] for e in events] == ["progress", "progress", "progress", "progress", "result"]
@@ -232,7 +257,14 @@ def test_compare_happy_path_streams_sse_with_exact_decimal_strings() -> None:
         "synthesizing",
         "completed",
     ]
-    comp = events[-1][1]["result"]["comparisons"][0]
+    result_payload = events[-1][1]["result"]
+    assert "resolved_address_label" not in result_payload
+    assert result_payload["resolved_addresses"]["swiggy"]["badge"] == "shantiniketan-4k"
+    assert result_payload["resolved_addresses"]["swiggy"]["used_default"] is False
+    assert result_payload["resolved_addresses"]["zomato"]["used_default"] is True
+    assert "belmondo-7m" in result_payload["resolved_addresses"]["zomato"]["warning"]
+    assert result_payload["ambiguous_addresses"] == {}
+    comp = result_payload["comparisons"][0]
     assert comp["cheaper_platform"] == "swiggy"
     assert comp["savings_inr"] == "14.75"
     assert comp["swiggy"]["cost"]["final_payable_inr"] == "365.50"
@@ -240,6 +272,55 @@ def test_compare_happy_path_streams_sse_with_exact_decimal_strings() -> None:
     assert "access_token" not in resp.text
     assert "refresh_token" not in resp.text
     assert "GOOGLE_API_KEY" not in resp.text
+
+
+def test_compare_ambiguous_address_hint_returns_structured_candidates() -> None:
+    parsed = FoodQuery(raw_query="Chicken Biryani", intent=QueryIntent.SPECIFIC_DISH)
+    cand_a = DeliveryLocation(
+        platform=Platform.SWIGGY,
+        address_id="sw-101",
+        label="Friends and Family",
+        formatted_address="Flat 402, Prestige Shantiniketan, Whitefield",
+        building_or_society="Prestige Shantiniketan",
+    )
+    cand_b = DeliveryLocation(
+        platform=Platform.SWIGGY,
+        address_id="sw-202",
+        label="Friends and Family",
+        formatted_address="Tower 3, Lodha Belmondo, Pune",
+        building_or_society="Lodha Belmondo",
+    )
+    result = ComparisonResult(
+        query=parsed,
+        ambiguous_addresses={Platform.SWIGGY: [cand_a, cand_b]},
+        clarification_needed=True,
+        clarification_question="Multiple Swiggy Food addresses match 'Friends and Family'.",
+    )
+    fake_graph = _FakeGraph(
+        [
+            {"parse_query": {"parsed_query": parsed}},
+            {"synthesize": {"result": result}},
+        ]
+    )
+    app = create_web_app(graph_builder=lambda: fake_graph)
+    client = TestClient(app)
+
+    resp = client.post(
+        "/api/compare",
+        json={"query": "Chicken Biryani", "address_hint": "  Friends and Family  "},
+    )
+    assert resp.status_code == 200
+    assert fake_graph.received_state is not None
+    assert fake_graph.received_state["address_hint_override"] == "Friends and Family"
+    assert fake_graph.received_state["swiggy_address_id"] is None
+    assert fake_graph.received_state["zomato_address_id"] is None
+
+    events = _parse_sse_events(resp.text)
+    payload = events[-1][1]["result"]
+    assert payload["clarification_needed"] is True
+    assert len(payload["ambiguous_addresses"]["swiggy"]) == 2
+    assert payload["ambiguous_addresses"]["swiggy"][0]["badge"] == cand_a.badge
+    assert payload["ambiguous_addresses"]["swiggy"][0]["has_native_id"] is True
 
 
 @pytest.mark.parametrize(
@@ -250,6 +331,8 @@ def test_compare_happy_path_streams_sse_with_exact_decimal_strings() -> None:
         {"query": "Biryani", "filters": {"dietary": "vegan"}},
         {"query": "Biryani", "filters": {"max_budget_inr": 0}},
         {"query": "Biryani", "filters": {"max_budget_inr": -50}},
+        {"query": "Biryani", "address": "Home"},
+        {"query": "Biryani", "addresses": {"ubereats": "123"}},
         {},
     ],
 )
@@ -465,6 +548,8 @@ def test_status_lazy_loads_caches_and_refreshes_with_partial_warning() -> None:
     assert fake_auth.calls == 1
     assert first_json["cached"] is False
     assert first_json["any_connected"] is True
+    assert first_json["platforms"][0]["addresses"][0]["badge"] == loc.badge
+    assert first_json["platforms"][0]["addresses"][0]["has_native_id"] is True
     assert first_json["platforms"][1]["login_command"] == "bhookh auth login zomato"
     assert "has_refresh_token" not in first.text
     assert "mcp_url" not in first.text

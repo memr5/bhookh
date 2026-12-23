@@ -7,7 +7,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from bhookh.auth.models import AuthStatus, DeliveryLocation, Platform, PlatformAuthReport
 from bhookh.models.comparison import ComparisonResult, PlatformQuoteStatus
@@ -41,18 +41,44 @@ class CompareFilters(BaseModel):
         return value.quantize(_TWO_PLACES, rounding=ROUND_HALF_UP)
 
 
+class PlatformAddressSelection(BaseModel):
+    """Explicit per-platform saved delivery address selectors.
+
+    Attributes:
+        swiggy: Optional Swiggy Food native address ID or badge.
+        zomato: Optional Zomato native address ID or badge.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    swiggy: str | None = None
+    zomato: str | None = None
+
+    @field_validator("swiggy", "zomato")
+    @classmethod
+    def _trim_selector(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
 class CompareRequest(BaseModel):
     """Request body for ``POST /api/compare``.
 
     Attributes:
         query: Non-empty natural-language food comparison query.
-        address: Optional saved delivery address selector (label, building, street, or ID).
+        addresses: Optional explicit per-platform saved address selectors.
+        address_hint: Optional cross-platform free-text address selector or hint.
         prior_context: Optional prior query carried forward from a clarification prompt.
         filters: Optional quick-filter constraints.
     """
 
+    model_config = ConfigDict(extra="forbid")
+
     query: str = Field(min_length=1)
-    address: str | None = None
+    addresses: PlatformAddressSelection = Field(default_factory=PlatformAddressSelection)
+    address_hint: str | None = None
     prior_context: str | None = None
     filters: CompareFilters = Field(default_factory=CompareFilters)
 
@@ -65,7 +91,7 @@ class CompareRequest(BaseModel):
             raise ValueError(msg)
         return cleaned
 
-    @field_validator("address", "prior_context")
+    @field_validator("address_hint", "prior_context")
     @classmethod
     def _trim_optional_text(cls, value: str | None) -> str | None:
         if value is None:

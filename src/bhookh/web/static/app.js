@@ -1,5 +1,5 @@
 const RECENT_KEY = "bhookh.recent_searches.v1";
-const ADDR_KEY = "bhookh.selected_address.v1";
+const ADDR_KEY = "bhookh.selected_addresses.v2";
 const MAX_RECENT = 8;
 const NEUTRAL_FILTERS = Object.freeze({
   dietary: "any",
@@ -26,7 +26,7 @@ const RACE_CUES = Object.freeze([
 ]);
 
 const state = {
-  addr: readStorage(ADDR_KEY),
+  addresses: readAddressState(),
   status: null,
   lastQuery: "",
   priorContext: null,
@@ -173,20 +173,42 @@ function safeCartUrl(_platform, raw) {
 /* Local Storage, Toasts & Accessibility Announcer                            */
 /* -------------------------------------------------------------------------- */
 
-function readStorage(key) {
+function emptyAddressState() {
+  return { swiggy: null, zomato: null, hint: null };
+}
+
+function normalizeSelector(val) {
+  return typeof val === "string" && val.trim() ? val.trim() : null;
+}
+
+function readAddressState() {
   try {
-    const v = localStorage.getItem(key);
-    return v && v.trim() ? v.trim() : null;
+    const raw = localStorage.getItem(ADDR_KEY);
+    if (!raw) return emptyAddressState();
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return emptyAddressState();
+    }
+    const swiggy = normalizeSelector(parsed.swiggy);
+    const zomato = normalizeSelector(parsed.zomato);
+    const hint = swiggy || zomato ? null : normalizeSelector(parsed.hint);
+    return { swiggy, zomato, hint };
   } catch {
-    return null;
+    return emptyAddressState();
   }
 }
 
-function saveAddress(val) {
-  state.addr = val && val.trim() ? val.trim() : null;
+function saveAddresses(next) {
+  const swiggy = normalizeSelector(next?.swiggy);
+  const zomato = normalizeSelector(next?.zomato);
+  const hint = swiggy || zomato ? null : normalizeSelector(next?.hint);
+  state.addresses = { swiggy, zomato, hint };
   try {
-    if (state.addr) localStorage.setItem(ADDR_KEY, state.addr);
-    else localStorage.removeItem(ADDR_KEY);
+    if (swiggy || zomato || hint) {
+      localStorage.setItem(ADDR_KEY, JSON.stringify(state.addresses));
+    } else {
+      localStorage.removeItem(ADDR_KEY);
+    }
   } catch {
     // Ignore storage quota / privacy errors
   }
@@ -426,33 +448,44 @@ function formatExpiryLabel(expiresAt) {
   return { text: `Valid for ${days}d`, urgent: false };
 }
 
-function findMatchingAddress(selector) {
-  if (!selector || !state.status?.platforms) return null;
-  const needle = selector.toLowerCase();
-  for (const p of state.status.platforms) {
-    for (const a of p.addresses || []) {
-      const fields = [a.address_id, a.label, a.building_or_society, a.display_name, a.formatted_address]
-        .filter(Boolean)
-        .map((s) => String(s).toLowerCase());
-      if (fields.some((s) => s === needle || s.includes(needle))) return a;
-    }
-  }
-  return null;
+function findSavedAddressById(platform, addressId) {
+  if (!addressId || !state.status?.platforms) return null;
+  const plat = state.status.platforms.find((p) => p.platform === platform);
+  if (!plat) return null;
+  return (plat.addresses || []).find((a) => a.address_id === addressId) || null;
 }
 
 function updateHeaderAddress() {
-  const match = findMatchingAddress(state.addr);
-  $("active-address-label").textContent = state.addr ? match?.label || state.addr : "Platform default";
-  $("active-address-sub").textContent = state.addr
-    ? match?.formatted_address || match?.display_name || "Custom address"
-    : "Address & accounts";
+  const { swiggy, zomato, hint } = state.addresses;
+  if (!swiggy && !zomato && !hint) {
+    $("active-address-label").textContent = "Platform default";
+    $("active-address-sub").textContent = "Address & accounts";
+    return;
+  }
+  if (hint) {
+    $("active-address-label").textContent = `Custom: ${hint}`;
+    $("active-address-sub").textContent = "Applied to both platforms";
+    return;
+  }
+  const swMatch = swiggy ? findSavedAddressById("swiggy", swiggy) : null;
+  const zmMatch = zomato ? findSavedAddressById("zomato", zomato) : null;
+  const swText = swiggy ? swMatch?.badge || swMatch?.display_name || swiggy : "Default";
+  const zmText = zomato ? zmMatch?.badge || zmMatch?.display_name || zomato : "Default";
+  $("active-address-label").textContent = `Swiggy: ${swText} · Zomato: ${zmText}`;
+  const subParts = [];
+  if (swMatch?.display_name) subParts.push(swMatch.display_name);
+  if (zmMatch?.display_name && zmMatch.display_name !== swMatch?.display_name) {
+    subParts.push(zmMatch.display_name);
+  }
+  $("active-address-sub").textContent = subParts.join(" · ") || "Per-platform selection";
 }
 
 function detectAddressMismatch(result) {
+  if (state.addresses.swiggy && state.addresses.zomato) return null;
   const addrs = result?.resolved_addresses;
   if (!addrs || !addrs.swiggy || !addrs.zomato) return null;
-  const sw = String(addrs.swiggy).trim();
-  const zm = String(addrs.zomato).trim();
+  const sw = String(addrs.swiggy.display_name || addrs.swiggy.label || "").trim();
+  const zm = String(addrs.zomato.display_name || addrs.zomato.label || "").trim();
   if (!sw || !zm || sw.toLowerCase() === zm.toLowerCase()) return null;
   return { swiggy: sw, zomato: zm };
 }
@@ -460,36 +493,12 @@ function detectAddressMismatch(result) {
 function renderMismatchUI() {
   const mismatch = detectAddressMismatch(state.lastResult);
   const banner = $("address-mismatch-banner");
-  const alignCard = $("sheet-align-card");
   if (!mismatch) {
     toggleHidden(banner, false);
-    toggleHidden(alignCard, false);
-    alignCard.replaceChildren();
     return;
   }
   $("address-mismatch-detail").textContent = `Swiggy: ${mismatch.swiggy} · Zomato: ${mismatch.zomato}`;
   toggleHidden(banner, true);
-
-  const alignTarget = mismatch.swiggy;
-  alignCard.replaceChildren(
-    el("div", { class: "banner-title", text: "Align delivery addresses" }),
-    el("p", {
-      class: "banner-body",
-      text: `Last check priced Swiggy at “${mismatch.swiggy}” and Zomato at “${mismatch.zomato}”.`,
-    }),
-    el("button", {
-      class: "btn-primary btn-sm",
-      type: "button",
-      text: `Align both to ${alignTarget}`,
-      onclick: () => {
-        saveAddress(alignTarget);
-        renderStatus();
-        showToast(`Aligned both platforms to ${alignTarget}`);
-        closeDialogs();
-      },
-    }),
-  );
-  toggleHidden(alignCard, true);
 }
 
 function renderStatus() {
@@ -568,36 +577,108 @@ function renderStatus() {
     }),
   );
 
-  $("use-default-address").classList.toggle("is-selected", !state.addr);
   const addrList = $("saved-addresses-list");
   addrList.replaceChildren();
   for (const p of data.platforms || []) {
-    for (const a of p.addresses || []) {
-      const sel = a.label || a.display_name || a.address_id;
-      const selected = Boolean(state.addr && state.addr.toLowerCase() === String(sel).toLowerCase());
-      addrList.append(
+    const platKey = p.platform;
+    const isSw = platKey === "swiggy";
+    const saved = p.addresses || [];
+    const defaultSelected = state.addresses[platKey] === null && !state.addresses.hint;
+
+    const group = el(
+      "div",
+      {
+        class: "address-platform-group",
+        role: "radiogroup",
+        "aria-label": `${p.display_name} saved addresses`,
+        "data-platform": platKey,
+      },
+      el(
+        "div",
+        { class: "address-group-header" },
+        el("span", {
+          class: `platform-tag ${isSw ? "platform-tag-swiggy" : "platform-tag-zomato"}`,
+          text: p.display_name,
+        }),
+        el("span", { class: "address-group-count", text: `${saved.length} saved` }),
+      ),
+      el(
+        "button",
+        {
+          class: `address-option${defaultSelected ? " is-selected" : ""}`,
+          type: "button",
+          role: "radio",
+          "aria-checked": String(defaultSelected),
+          "data-platform": platKey,
+          onclick: () => {
+            saveAddresses({ ...state.addresses, [platKey]: null, hint: null });
+            renderStatus();
+            const activeRadio = $("saved-addresses-list").querySelector(
+              `[role="radio"][data-platform="${platKey}"][aria-checked="true"]`,
+            );
+            if (activeRadio instanceof HTMLElement) activeRadio.focus();
+            showToast(`${p.display_name}: Platform default`);
+          },
+        },
+        el("span", { class: "address-opt-title", text: "Platform default" }),
+        el("span", { class: "address-opt-desc", text: `Use ${p.display_name}'s default saved location` }),
+      ),
+    );
+
+    for (const a of saved) {
+      const selectable = a.has_native_id !== false;
+      const selected = Boolean(selectable && !state.addresses.hint && state.addresses[platKey] === a.address_id);
+      const title = a.building_or_society
+        ? `${a.label} · ${a.building_or_society}`
+        : a.display_name || a.label || "Saved";
+      const subtitle = selectable
+        ? a.formatted_address || a.display_name || a.address_id
+        : `${a.formatted_address || a.display_name || "Saved address"} — unavailable (missing native address ID)`;
+
+      group.append(
         el(
           "button",
           {
-            class: `address-option${selected ? " is-selected" : ""}`,
+            class: `address-option${selected ? " is-selected" : ""}${selectable ? "" : " is-disabled"}`,
             type: "button",
+            role: "radio",
+            "aria-checked": String(selected),
+            disabled: !selectable,
+            "aria-disabled": selectable ? null : "true",
+            "data-platform": platKey,
+            "data-address-id": a.address_id,
             onclick: () => {
-              saveAddress(sel);
+              if (!selectable) return;
+              saveAddresses({ ...state.addresses, [platKey]: a.address_id, hint: null });
               renderStatus();
-              showToast(`Selected address: ${sel}`);
-              closeDialogs();
+              const activeRadio = $("saved-addresses-list").querySelector(
+                `[role="radio"][data-platform="${platKey}"][aria-checked="true"]`,
+              );
+              if (activeRadio instanceof HTMLElement) activeRadio.focus();
+              showToast(`${p.display_name}: ${a.badge || a.display_name || a.label}`);
             },
           },
-          el("span", { class: "address-opt-title", text: `${a.label || a.display_name || "Saved"} · ${p.display_name}` }),
-          el("span", { class: "address-opt-desc", text: a.formatted_address || a.building_or_society || a.address_id }),
+          el(
+            "span",
+            { class: "address-opt-head" },
+            a.badge ? el("span", { class: "address-badge", text: a.badge }) : null,
+            el("span", { class: "address-opt-title", text: title }),
+            a.is_default ? el("span", { class: "address-default-pill", text: "Default" }) : null,
+          ),
+          el("span", { class: "address-opt-desc", text: subtitle }),
         ),
       );
     }
+
+    if (!saved.length) {
+      group.append(el("p", { class: "sheet-help", text: `No saved ${p.display_name} addresses returned yet.` }));
+    }
+    addrList.append(group);
   }
   if (!addrList.children.length) {
     addrList.append(el("p", { class: "sheet-help", text: "No saved addresses returned yet." }));
   }
-  $("custom-address-input").value = state.addr || "";
+  $("custom-address-input").value = state.addresses.hint || "";
   renderMismatchUI();
 }
 
@@ -1282,6 +1363,101 @@ function observeTopCard() {
   state.topCardObserver.observe(firstCard);
 }
 
+function renderResolvedAddressBar(resolvedAddresses) {
+  const bar = $("resolved-address-bar");
+  bar.replaceChildren();
+  const entries = ["swiggy", "zomato"]
+    .map((key) => [key, resolvedAddresses?.[key]])
+    .filter(([, info]) => Boolean(info));
+  if (!entries.length) {
+    toggleHidden(bar, false);
+    return false;
+  }
+
+  const itemsRow = el("div", { class: "resolved-address-items" });
+  const warnings = [];
+  for (const [key, info] of entries) {
+    const platName = key === "swiggy" ? "Swiggy Food" : "Zomato";
+    const name = info.display_name || info.label || info.address_id || "Saved address";
+    itemsRow.append(
+      el(
+        "span",
+        { class: "resolved-address-item" },
+        el("span", { class: "resolved-address-platform", text: `${platName}:` }),
+        el("span", { text: name }),
+        info.badge ? el("span", { class: "address-badge", text: info.badge }) : null,
+        info.used_default ? el("span", { class: "resolved-address-default", text: "(default)" }) : null,
+      ),
+    );
+    if (info.warning) {
+      warnings.push(el("div", { class: "resolved-address-warning", text: `⚠ ${platName}: ${info.warning}` }));
+    }
+  }
+  bar.append(itemsRow, ...warnings);
+  toggleHidden(bar, true);
+  return true;
+}
+
+function renderAmbiguousCandidates(ambiguousAddresses) {
+  const mount = $("clarification-candidates");
+  if (!mount) return;
+  mount.replaceChildren();
+  const entries = ["swiggy", "zomato"]
+    .map((key) => [key, ambiguousAddresses?.[key]])
+    .filter(([, list]) => Array.isArray(list) && list.length > 0);
+  if (!entries.length) {
+    toggleHidden(mount, false);
+    return;
+  }
+
+  for (const [platform, candidates] of entries) {
+    const platName = platform === "swiggy" ? "Swiggy Food" : "Zomato";
+    const listEl = el("div", { class: "ambiguity-candidate-list" });
+    for (const c of candidates) {
+      const selectable = c.has_native_id !== false;
+      const subtitle = selectable
+        ? c.formatted_address || c.display_name || c.address_id
+        : `${c.formatted_address || c.display_name || "Saved address"} — unavailable (missing native address ID)`;
+      listEl.append(
+        el(
+          "button",
+          {
+            class: `ambiguity-candidate-btn${selectable ? "" : " is-disabled"}`,
+            type: "button",
+            disabled: !selectable,
+            "aria-disabled": selectable ? null : "true",
+            "data-platform": platform,
+            "data-address-id": c.address_id,
+            onclick: () => {
+              if (!selectable) return;
+              saveAddresses({ ...state.addresses, [platform]: c.address_id, hint: null });
+              if (state.status) renderStatus();
+              showToast(`Selected ${platName}: ${c.badge || c.display_name || c.label}`);
+              runComparison(state.lastQuery || $("query-input").value, null);
+            },
+          },
+          el(
+            "span",
+            { class: "address-opt-head" },
+            c.badge ? el("span", { class: "address-badge", text: c.badge }) : null,
+            el("span", { class: "address-opt-title", text: c.display_name || c.label || "Saved" }),
+          ),
+          el("span", { class: "address-opt-desc", text: subtitle }),
+        ),
+      );
+    }
+    mount.append(
+      el(
+        "div",
+        { class: "ambiguity-group" },
+        el("div", { class: "ambiguity-group-title", text: `Choose ${platName} address` }),
+        listEl,
+      ),
+    );
+  }
+  toggleHidden(mount, true);
+}
+
 function renderResults(res, announce = false) {
   stopRaceTimer();
   state.race.active = false;
@@ -1308,10 +1484,12 @@ function renderResults(res, announce = false) {
     state.priorContext = state.lastQuery;
     $("clarification-question").textContent = res.clarification_question || "Could you clarify your request?";
     $("clarification-input").value = "";
+    renderAmbiguousCandidates(res.ambiguous_addresses);
     toggleHidden($("clarification-error"), false);
     toggleHidden($("clarification-card"), true);
   } else {
     state.priorContext = null;
+    renderAmbiguousCandidates(null);
     toggleHidden($("clarification-card"), false);
   }
 
@@ -1321,17 +1499,13 @@ function renderResults(res, announce = false) {
 
   renderMismatchUI();
 
-  const addrParts = res.resolved_address_label
-    ? [`Pricing for: ${res.resolved_address_label}`]
-    : Object.entries(res.resolved_addresses || {}).map(([k, v]) => `${k === "swiggy" ? "Swiggy" : "Zomato"}: ${v}`);
-  $("resolved-address-bar").textContent = addrParts.join(" · ");
-  toggleHidden($("resolved-address-bar"), addrParts.length > 0);
+  const hasResolved = renderResolvedAddressBar(res.resolved_addresses);
 
   const list = $("results-section");
   list.replaceChildren();
   const vms = getSortedVMs();
   toggleHidden($("sort-bar"), vms.length > 1);
-  toggleHidden($("results-toolbar"), vms.length > 1 || addrParts.length > 0);
+  toggleHidden($("results-toolbar"), vms.length > 1 || hasResolved);
 
   if (vms.length) {
     list.append(...vms.map(renderComparisonCard));
@@ -1502,7 +1676,7 @@ async function runComparison(rawQuery, priorCtx = null) {
     return;
   }
 
-  const runKey = `${query.toLowerCase()}::${state.addr || ""}`;
+  const runKey = `${query.toLowerCase()}::${JSON.stringify(NEUTRAL_FILTERS)}::${JSON.stringify(state.addresses)}`;
   if (state.race.active && state.race.runKey === runKey && !priorCtx) {
     showToast("Already checking this exact query");
     return;
@@ -1551,7 +1725,11 @@ async function runComparison(rawQuery, priorCtx = null) {
       headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
       body: JSON.stringify({
         query,
-        address: state.addr || null,
+        addresses: {
+          swiggy: state.addresses.swiggy || null,
+          zomato: state.addresses.zomato || null,
+        },
+        address_hint: state.addresses.hint || null,
         prior_context: priorCtx || null,
         filters: NEUTRAL_FILTERS,
       }),
@@ -1719,19 +1897,12 @@ function init() {
     });
   }
 
-  $("use-default-address").addEventListener("click", () => {
-    saveAddress(null);
-    renderStatus();
-    showToast("Using platform default address");
-    closeDialogs();
-  });
-
   $("custom-address-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const val = $("custom-address-input").value.trim() || null;
-    saveAddress(val);
-    renderStatus();
-    showToast(val ? `Selected address: ${val}` : "Using platform default address");
+    saveAddresses({ swiggy: null, zomato: null, hint: val });
+    if (state.status) renderStatus();
+    showToast(val ? `Custom address hint: ${val}` : "Using platform default addresses");
     closeDialogs();
   });
 

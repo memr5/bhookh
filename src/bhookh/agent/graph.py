@@ -110,7 +110,9 @@ def build_comparator_graph(
 async def run_comparison(
     query: str,
     *,
-    address_override: str | None = None,
+    swiggy_address_id: str | None = None,
+    zomato_address_id: str | None = None,
+    address_hint_override: str | None = None,
     model_name: str | None = None,
     settings: BhookhSettings | None = None,
     llm: BaseChatModel | None = None,
@@ -122,7 +124,9 @@ async def run_comparison(
 
     Args:
         query: Natural-language food comparison query.
-        address_override: Optional saved address label override.
+        swiggy_address_id: Optional explicit Swiggy native address ID or badge.
+        zomato_address_id: Optional explicit Zomato native address ID or badge.
+        address_hint_override: Optional shared free-text address hint override.
         model_name: Optional LLM model override.
         settings: Optional runtime settings.
         llm: Optional pre-built chat model.
@@ -147,7 +151,9 @@ async def run_comparison(
     final_state = await graph.ainvoke(
         {
             "raw_query": query,
-            "address_override": address_override,
+            "swiggy_address_id": swiggy_address_id,
+            "zomato_address_id": zomato_address_id,
+            "address_hint_override": address_hint_override,
         }
     )
     result = final_state.get("result")

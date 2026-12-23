@@ -19,6 +19,7 @@ from bhookh.web.models import (
     CompareFilters,
     CompareProgressEvent,
     CompareRequest,
+    PlatformAddressSelection,
     PlatformStatusSummary,
     ProgressStage,
     StatusResponse,
@@ -52,18 +53,46 @@ def test_compare_filters_rejects_invalid_dietary() -> None:
         CompareFilters.model_validate({"dietary": "vegan"})
 
 
+def test_platform_address_selection_trims_and_normalizes_blank_values() -> None:
+    default_sel = PlatformAddressSelection()
+    assert default_sel.swiggy is None
+    assert default_sel.zomato is None
+
+    trimmed = PlatformAddressSelection(swiggy="  987654321  ", zomato="  belmondo-7m ")
+    assert trimmed.swiggy == "987654321"
+    assert trimmed.zomato == "belmondo-7m"
+
+    blank = PlatformAddressSelection(swiggy="   ", zomato="")
+    assert blank.swiggy is None
+    assert blank.zomato is None
+
+    with pytest.raises(ValidationError):
+        PlatformAddressSelection.model_validate({"ubereats": "123"})
+
+
+def test_compare_request_rejects_removed_legacy_address_field() -> None:
+    with pytest.raises(ValidationError):
+        CompareRequest.model_validate({"query": "Chicken Biryani", "address": "Home"})
+
+
 def test_compare_request_trims_fields_and_rejects_blank_query() -> None:
     req = CompareRequest(
         query="  Chicken Biryani  ",
-        address="  Home  ",
+        addresses=PlatformAddressSelection(swiggy="  987654321  ", zomato="  "),
+        address_hint="  Prestige Shantiniketan  ",
         prior_context="  From Meghana  ",
     )
     assert req.query == "Chicken Biryani"
-    assert req.address == "Home"
+    assert req.addresses.swiggy == "987654321"
+    assert req.addresses.zomato is None
+    assert req.address_hint == "Prestige Shantiniketan"
     assert req.prior_context == "From Meghana"
+    assert "address" not in CompareRequest.model_fields
+    assert not hasattr(req, "address")
 
-    empty_opt = CompareRequest(query="Dosa", address="   ", prior_context="")
-    assert empty_opt.address is None
+    empty_opt = CompareRequest(query="Dosa", address_hint="   ", prior_context="")
+    assert empty_opt.addresses == PlatformAddressSelection()
+    assert empty_opt.address_hint is None
     assert empty_opt.prior_context is None
 
     for bad_query in ("", "   ", "\n\t"):
@@ -126,6 +155,8 @@ def test_platform_status_summary_from_report_strips_secrets() -> None:
     assert "mcp_url" not in dumped
     assert "access_token" not in dumped
     assert "refresh_token" not in dumped
+    assert dumped["addresses"][0]["badge"] == loc.badge
+    assert dumped["addresses"][0]["has_native_id"] is True
 
     missing_report = PlatformAuthReport(
         platform=Platform.ZOMATO,

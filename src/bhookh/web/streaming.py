@@ -134,7 +134,9 @@ async def stream_comparison(
     effective_query = compose_effective_query(request)
     initial_state: dict[str, Any] = {
         "raw_query": effective_query,
-        "address_override": request.address,
+        "swiggy_address_id": request.addresses.swiggy,
+        "zomato_address_id": request.addresses.zomato,
+        "address_hint_override": request.address_hint,
     }
     builder = graph_builder or (lambda: build_comparator_graph(model_name=model_name))
 
