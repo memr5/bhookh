@@ -9,6 +9,7 @@ from decimal import Decimal
 from typing import Any
 
 import httpx
+import langsmith as ls
 from langchain.agents import create_agent
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -549,11 +550,12 @@ async def _run_live_platform_worker(
     """
     async with open_platform_mcp_session(platform, settings=settings) as session:
         locations = await _fetch_saved_locations(platform, session)
-        selection = resolve_delivery_location(
-            locations,
-            address_id=explicit_address_id,
-            address_hint=address_hint,
-        )
+        with ls.trace("bhookh.resolve_delivery_location", run_type="chain"):
+            selection = resolve_delivery_location(
+                locations,
+                address_id=explicit_address_id,
+                address_hint=address_hint,
+            )
         if selection.stale_address_id:
             return PlatformWorkerOutput(
                 address_clarification=selection.warning,
@@ -724,7 +726,8 @@ def _pair_craving_candidates(
         if zq is not None:
             matched_zomato_keys.add(key)
             warnings = detect_variant_mismatches(sq, zq)
-            winner, savings = compute_winner_and_savings(sq, zq)
+            with ls.trace("bhookh.compute_winner_and_savings", run_type="chain"):
+                winner, savings = compute_winner_and_savings(sq, zq)
             comparisons.append(
                 RestaurantComparison(
                     canonical_restaurant_name=sq.restaurant_name
@@ -894,7 +897,8 @@ def synthesize_node(state: dict[str, Any]) -> dict[str, Any]:
     )
     branch = effective_swiggy.branch_locality or effective_zomato.branch_locality
     warnings = detect_variant_mismatches(effective_swiggy, effective_zomato)
-    winner, savings = compute_winner_and_savings(effective_swiggy, effective_zomato)
+    with ls.trace("bhookh.compute_winner_and_savings", run_type="chain"):
+        winner, savings = compute_winner_and_savings(effective_swiggy, effective_zomato)
 
     comparison = RestaurantComparison(
         canonical_restaurant_name=canonical_name,

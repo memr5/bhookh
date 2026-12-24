@@ -222,6 +222,22 @@
 
     <section id="results-section" class="results-list hidden" aria-label="Comparison results"></section>
 
+    <section id="feedback-bar" class="feedback-bar hidden" role="region" aria-label="Comparison result feedback">
+      <div class="feedback-row">
+        <span class="feedback-prompt">Was this comparison helpful?</span>
+        <div class="feedback-thumbs" role="group" aria-label="Rate this comparison">
+          <button id="feedback-thumb-up" class="feedback-thumb" type="button" data-score="1" aria-pressed="false" aria-label="Helpful (thumbs up)">👍 Helpful</button>
+          <button id="feedback-thumb-down" class="feedback-thumb" type="button" data-score="0" aria-pressed="false" aria-label="Not helpful (thumbs down)">👎 Not helpful</button>
+        </div>
+      </div>
+      <form id="feedback-form" class="feedback-form" novalidate>
+        <input id="feedback-comment" class="field-input feedback-comment" type="text" maxlength="500" autocomplete="off" placeholder="Optional short comment (max 500 chars)…" aria-label="Optional feedback comment">
+        <button id="feedback-submit" class="btn-primary btn-sm" type="submit">Submit</button>
+      </form>
+      <p id="feedback-error" class="inline-error hidden" role="alert"></p>
+      <p id="feedback-status" class="feedback-status hidden" role="status" aria-live="polite"></p>
+    </section>
+
     <footer id="disclaimer-box" class="disclaimer hidden">
       <p id="disclaimer-text"></p>
     </footer>

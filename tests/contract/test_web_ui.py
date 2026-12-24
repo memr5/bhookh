@@ -85,7 +85,8 @@ def test_manifest_and_bowl_smile_png_icons() -> None:
 
 def test_service_worker_bumps_cache_and_keeps_api_network_only() -> None:
     sw = _read_static("sw.js")
-    assert 'CACHE_NAME = "bhookh-shell-v5"' in sw
+    assert 'CACHE_NAME = "bhookh-shell-v6"' in sw
+    assert "bhookh-shell-v5" not in sw
     assert "bhookh-shell-v4" not in sw
     assert "bhookh-shell-v3" not in sw
     assert "bhookh-shell-v2" not in sw
@@ -383,3 +384,50 @@ def test_styles_css_themes_accessibility_and_toast_z_index() -> None:
     assert dialog_match is not None, "Missing .dialog-sheet z-index"
     assert toast_match is not None, "Missing .toast-region z-index"
     assert int(toast_match.group(1)) > int(dialog_match.group(1))
+
+
+def test_observability_feedback_bar_html_and_css_contract() -> None:
+    """Verify hidden-by-default accessible #feedback-bar directly above #disclaimer-box."""
+    html = _read_static("index.html")
+    css = _read_static("styles.css")
+
+    assert 'id="feedback-bar"' in html
+    assert 'id="feedback-thumb-up"' in html
+    assert 'id="feedback-thumb-down"' in html
+    assert 'id="feedback-comment"' in html
+    assert 'maxlength="500"' in html
+    assert 'id="feedback-submit"' in html
+    assert 'id="feedback-status"' in html
+
+    # #feedback-bar MUST start hidden and sit after #results-section and directly above #disclaimer-box
+    feedback_idx = html.index('id="feedback-bar"')
+    results_idx = html.index('id="results-section"')
+    disclaimer_idx = html.index('id="disclaimer-box"')
+    assert results_idx < feedback_idx < disclaimer_idx
+    feedback_tag = html[html.rfind("<", 0, feedback_idx) : html.find(">", feedback_idx) + 1]
+    assert "hidden" in feedback_tag
+
+    for selector in (
+        ".feedback-bar",
+        ".feedback-thumb",
+        ".feedback-thumb.is-selected",
+        ".feedback-status",
+    ):
+        assert selector in css, f"Missing CSS selector {selector}"
+
+
+def test_observability_tab_session_id_and_feedback_state_machine_js_contract() -> None:
+    """Verify per-tab sessionStorage UUID and feedback UI state machine in app.js."""
+    js = _read_static("app.js")
+
+    assert '"bhookh_tab_session_id"' in js
+    assert "sessionStorage" in js
+    assert "crypto.randomUUID" in js
+
+    compare_body = _extract_js_function_body(js, "runComparison")
+    assert "session_id:" in compare_body
+
+    assert "lastTraceId" in js
+    assert "feedbackSubmittedFor" in js
+    assert '"/api/feedback"' in js
+    assert "Thanks for your feedback!" in js

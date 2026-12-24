@@ -1,5 +1,7 @@
 const RECENT_KEY = "bhookh.recent_searches.v1";
 const ADDR_KEY = "bhookh.selected_addresses.v2";
+const TAB_SESSION_KEY = "bhookh_tab_session_id";
+const MAX_FEEDBACK_COMMENT_LEN = 500;
 const MAX_RECENT = 8;
 const NEUTRAL_FILTERS = Object.freeze({
   dietary: "any",
@@ -27,11 +29,16 @@ const RACE_CUES = Object.freeze([
 
 const state = {
   addresses: readAddressState(),
+  tabSessionId: readOrCreateTabSessionId(),
   status: null,
   lastQuery: "",
   priorContext: null,
   recent: readRecent(),
   lastResult: null,
+  lastTraceId: null,
+  feedbackSubmittedFor: null,
+  feedbackSelectedScore: null,
+  feedbackState: "hidden",
   sortMode: "savings",
   race: {
     active: false,
@@ -175,6 +182,36 @@ function safeCartUrl(_platform, raw) {
 
 function emptyAddressState() {
   return { swiggy: null, zomato: null, hint: null };
+}
+
+function generateSessionUuid() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function readOrCreateTabSessionId() {
+  try {
+    const existing = sessionStorage.getItem(TAB_SESSION_KEY);
+    if (existing && existing.trim()) return existing.trim();
+    const fresh = generateSessionUuid();
+    sessionStorage.setItem(TAB_SESSION_KEY, fresh);
+    return fresh;
+  } catch {
+    return generateSessionUuid();
+  }
 }
 
 function normalizeSelector(val) {
@@ -1593,6 +1630,7 @@ function cancelComparison() {
 
   toggleHidden($("progress-section"), false);
   toggleHidden($("skeleton-section"), false);
+  resetFeedbackUI();
   if (state.race.previousSnapshot) {
     renderResults(state.race.previousSnapshot, false);
   } else {
@@ -1633,11 +1671,170 @@ function showError(message, retryable = true) {
   stopRaceTimer();
   state.race.active = false;
   state.race.runKey = null;
+  resetFeedbackUI();
   toggleHidden($("progress-section"), false);
   toggleHidden($("skeleton-section"), false);
   $("error-message").textContent = message || "Something went wrong.";
   toggleHidden($("retry-btn"), retryable !== false);
   toggleHidden($("error-banner"), true);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Comparison Result Feedback State Machine (hidden/idle/submitting/submitted/error) */
+/* -------------------------------------------------------------------------- */
+
+function renderFeedbackUI() {
+  const bar = $("feedback-bar");
+  if (!bar) return;
+
+  const isVisible = Boolean(state.lastTraceId) && state.feedbackState !== "hidden";
+  toggleHidden(bar, isVisible);
+  if (!isVisible) return;
+
+  const upBtn = $("feedback-thumb-up");
+  const downBtn = $("feedback-thumb-down");
+  const form = $("feedback-form");
+  const commentInput = $("feedback-comment");
+  const submitBtn = $("feedback-submit");
+  const statusEl = $("feedback-status");
+
+  const isSubmitting = state.feedbackState === "submitting";
+  const isSubmitted =
+    state.feedbackState === "submitted" ||
+    (state.lastTraceId !== null && state.feedbackSubmittedFor === state.lastTraceId);
+  const locked = isSubmitting || isSubmitted;
+
+  if (upBtn) {
+    const upSelected = state.feedbackSelectedScore === 1;
+    upBtn.classList.toggle("is-selected", upSelected);
+    upBtn.setAttribute("aria-pressed", String(upSelected));
+    upBtn.disabled = locked;
+  }
+  if (downBtn) {
+    const downSelected = state.feedbackSelectedScore === 0;
+    downBtn.classList.toggle("is-selected", downSelected);
+    downBtn.setAttribute("aria-pressed", String(downSelected));
+    downBtn.disabled = locked;
+  }
+  if (commentInput) {
+    commentInput.disabled = locked;
+  }
+  if (submitBtn) {
+    submitBtn.disabled = locked;
+    submitBtn.textContent = isSubmitting ? "Sending…" : "Submit";
+  }
+  toggleHidden(form, !isSubmitted);
+
+  if (isSubmitted) {
+    if (statusEl) statusEl.textContent = "Thanks for your feedback!";
+    toggleHidden(statusEl, true);
+    toggleHidden($("feedback-error"), false);
+  } else {
+    toggleHidden(statusEl, false);
+  }
+}
+
+function resetFeedbackUI() {
+  state.lastTraceId = null;
+  state.feedbackSubmittedFor = null;
+  state.feedbackSelectedScore = null;
+  state.feedbackState = "hidden";
+  const commentInput = $("feedback-comment");
+  if (commentInput) commentInput.value = "";
+  const errEl = $("feedback-error");
+  if (errEl) errEl.textContent = "";
+  toggleHidden(errEl, false);
+  const statusEl = $("feedback-status");
+  if (statusEl) statusEl.textContent = "";
+  toggleHidden(statusEl, false);
+  renderFeedbackUI();
+}
+
+function initFeedbackForTrace(traceId) {
+  if (!traceId) {
+    resetFeedbackUI();
+    return;
+  }
+  state.lastTraceId = traceId;
+  state.feedbackSubmittedFor = null;
+  state.feedbackSelectedScore = null;
+  state.feedbackState = "idle";
+  const commentInput = $("feedback-comment");
+  if (commentInput) commentInput.value = "";
+  toggleHidden($("feedback-error"), false);
+  toggleHidden($("feedback-status"), false);
+  renderFeedbackUI();
+}
+
+function selectFeedbackScore(score) {
+  if (state.feedbackState === "submitting" || state.feedbackSubmittedFor === state.lastTraceId) {
+    return;
+  }
+  state.feedbackSelectedScore = score;
+  toggleHidden($("feedback-error"), false);
+  renderFeedbackUI();
+}
+
+async function submitFeedback() {
+  if (!state.lastTraceId) return;
+  if (state.feedbackState === "submitting" || state.feedbackSubmittedFor === state.lastTraceId) {
+    return;
+  }
+
+  const errEl = $("feedback-error");
+  if (state.feedbackSelectedScore !== 0 && state.feedbackSelectedScore !== 1) {
+    if (errEl) errEl.textContent = "Please choose Helpful or Not helpful first.";
+    toggleHidden(errEl, true);
+    return;
+  }
+
+  const commentInput = $("feedback-comment");
+  const trimmedComment = commentInput ? commentInput.value.trim() : "";
+  if (trimmedComment.length > MAX_FEEDBACK_COMMENT_LEN) {
+    if (errEl) errEl.textContent = `Comment must be ${MAX_FEEDBACK_COMMENT_LEN} characters or fewer.`;
+    toggleHidden(errEl, true);
+    return;
+  }
+
+  toggleHidden(errEl, false);
+  state.feedbackState = "submitting";
+  renderFeedbackUI();
+
+  const traceId = state.lastTraceId;
+  try {
+    const res = await fetch("/api/feedback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        trace_id: traceId,
+        score: state.feedbackSelectedScore,
+        comment: trimmedComment || null,
+      }),
+    });
+    if (!res.ok) {
+      let msg = "Could not record feedback right now. Please try again.";
+      try {
+        const body = await res.json();
+        if (typeof body?.detail === "string") msg = body.detail;
+      } catch {
+        // Keep generic message
+      }
+      throw new Error(msg);
+    }
+    if (state.lastTraceId !== traceId) return;
+    state.feedbackSubmittedFor = traceId;
+    state.feedbackState = "submitted";
+    renderFeedbackUI();
+    announceSR("Thanks for your feedback!");
+  } catch (err) {
+    if (state.lastTraceId !== traceId) return;
+    state.feedbackState = "error";
+    const message = err?.message || "Could not record feedback right now. Please try again.";
+    if (errEl) errEl.textContent = message;
+    toggleHidden(errEl, true);
+    renderFeedbackUI();
+    showToast("Feedback could not be sent — your results are unchanged");
+  }
 }
 
 function parseSseFrame(frame) {
@@ -1657,8 +1854,11 @@ function parseSseFrame(frame) {
   }
   const type = payload.event || ev;
   if (type === "progress") handleProgressEvent(payload);
-  else if (type === "result" && payload.result) renderResults(payload.result, true);
-  else if (type === "error") showError(payload.message, payload.retryable !== false);
+  else if (type === "result" && payload.result) {
+    renderResults(payload.result, true);
+    const traceId = typeof payload.trace_id === "string" && payload.trace_id.trim() ? payload.trace_id.trim() : null;
+    initFeedbackForTrace(traceId);
+  } else if (type === "error") showError(payload.message, payload.retryable !== false);
 }
 
 async function runComparison(rawQuery, priorCtx = null) {
@@ -1689,6 +1889,7 @@ async function runComparison(rawQuery, priorCtx = null) {
   state.race.ctrl = ctrl;
   state.race.runKey = runKey;
   state.lastQuery = query;
+  resetFeedbackUI();
 
   if (!priorCtx) {
     state.priorContext = null;
@@ -1731,6 +1932,7 @@ async function runComparison(rawQuery, priorCtx = null) {
         },
         address_hint: state.addresses.hint || null,
         prior_context: priorCtx || null,
+        session_id: state.tabSessionId,
         filters: NEUTRAL_FILTERS,
       }),
       signal: ctrl.signal,
@@ -1854,6 +2056,16 @@ function init() {
   });
 
   $("retry-btn").addEventListener("click", () => runComparison(state.lastQuery || $("query-input").value, state.priorContext));
+
+  $("feedback-thumb-up")?.addEventListener("click", () => selectFeedbackScore(1));
+  $("feedback-thumb-down")?.addEventListener("click", () => selectFeedbackScore(0));
+  $("feedback-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    submitFeedback();
+  });
+  $("feedback-comment")?.addEventListener("input", () => {
+    toggleHidden($("feedback-error"), false);
+  });
 
   $("clarification-form").addEventListener("submit", (e) => {
     e.preventDefault();

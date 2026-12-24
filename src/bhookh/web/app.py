@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -18,8 +20,13 @@ from starlette.routing import Route
 
 from bhookh.auth.service import AuthService
 from bhookh.config import BhookhSettings
+from bhookh.observability.tracing import (
+    TracingDisabledError,
+    flush_tracing,
+    record_user_feedback,
+)
 from bhookh.web.cache import SessionStatusCache
-from bhookh.web.models import CompareRequest
+from bhookh.web.models import CompareRequest, FeedbackRequest, FeedbackResponse
 from bhookh.web.streaming import stream_comparison
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -138,6 +145,57 @@ def create_web_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    async def submit_feedback(request: Request) -> JSONResponse:
+        try:
+            raw_body: Any = await request.json()
+        except json.JSONDecodeError:
+            return JSONResponse({"detail": "Invalid JSON request body."}, status_code=422)
+
+        try:
+            feedback_req = FeedbackRequest.model_validate(raw_body)
+        except ValidationError as exc:
+            return JSONResponse(
+                {"detail": json.loads(exc.json(include_url=False))},
+                status_code=422,
+            )
+
+        if not settings.langsmith_tracing:
+            return JSONResponse(
+                {
+                    "detail": (
+                        "Feedback recording is unavailable because LangSmith tracing is disabled."
+                    )
+                },
+                status_code=503,
+            )
+
+        try:
+            feedback_id = await asyncio.to_thread(
+                record_user_feedback,
+                settings,
+                trace_id=feedback_req.trace_id,
+                score=feedback_req.score,
+                comment=feedback_req.comment,
+            )
+        except TracingDisabledError:
+            return JSONResponse(
+                {
+                    "detail": (
+                        "Feedback recording is unavailable because LangSmith tracing is disabled."
+                    )
+                },
+                status_code=503,
+            )
+        except Exception:
+            # HTTP boundary: convert upstream LangSmith/network failures into a strictly
+            # sanitized 502 response without leaking API keys, raw headers, or stack traces.
+            return JSONResponse(
+                {"detail": "Could not record feedback right now. Please try again later."},
+                status_code=502,
+            )
+
+        return JSONResponse(FeedbackResponse(feedback_id=feedback_id).model_dump(mode="json"))
+
     async def index(request: Request) -> Response:
         del request
         return _serve_static_file("index.html")
@@ -176,6 +234,7 @@ def create_web_app(
         Route("/api/status", get_status, methods=["GET"]),
         Route("/api/status/refresh", refresh_status, methods=["POST"]),
         Route("/api/compare", compare, methods=["POST"]),
+        Route("/api/feedback", submit_feedback, methods=["POST"]),
         Route("/", index, methods=["GET"]),
         Route("/styles.css", styles, methods=["GET"]),
         Route("/app.js", app_js, methods=["GET"]),
@@ -184,7 +243,13 @@ def create_web_app(
         Route("/icons/{filename:str}", icon, methods=["GET"]),
     ]
 
+    @asynccontextmanager
+    async def _lifespan(_app: Starlette) -> AsyncGenerator[None]:
+        yield
+        await asyncio.to_thread(flush_tracing, timeout=5.0)
+
     return Starlette(
         routes=routes,
         middleware=[Middleware(_ApiNoStoreMiddleware)],
+        lifespan=_lifespan,
     )

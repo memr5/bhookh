@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from decimal import Decimal
+from uuid import UUID
 
 import pytest
 from pydantic import ValidationError
@@ -19,6 +20,8 @@ from bhookh.web.models import (
     CompareFilters,
     CompareProgressEvent,
     CompareRequest,
+    FeedbackRequest,
+    FeedbackResponse,
     PlatformAddressSelection,
     PlatformStatusSummary,
     ProgressStage,
@@ -186,3 +189,86 @@ def test_platform_status_summary_from_report_strips_secrets() -> None:
     assert status_resp.any_connected is True
     assert status_resp.cached is True
     assert status_resp.refresh_warning is None
+
+
+def test_compare_request_session_id_trimming_and_max_length() -> None:
+    default_req = CompareRequest(query="Biryani")
+    assert default_req.session_id is None
+
+    trimmed = CompareRequest(query="Biryani", session_id="  550e8400-e29b-41d4-a716-446655440000  ")
+    assert trimmed.session_id == "550e8400-e29b-41d4-a716-446655440000"
+
+    blank = CompareRequest(query="Biryani", session_id="   ")
+    assert blank.session_id is None
+
+    exact_max = CompareRequest(query="Biryani", session_id="a" * 128)
+    assert exact_max.session_id == "a" * 128
+
+    with pytest.raises(ValidationError):
+        CompareRequest(query="Biryani", session_id="a" * 129)
+
+
+def test_compare_progress_event_trace_id_defaults_to_none_and_serializes() -> None:
+    progress = CompareProgressEvent(
+        event="progress",
+        stage=ProgressStage.PARSING,
+        message="Parsing...",
+    )
+    assert progress.trace_id is None
+    assert json.loads(progress.model_dump_json())["trace_id"] is None
+
+    trace_id = "0194b8c4-7f2a-7c10-9e42-4d8a7b6c1e20"
+    terminal = CompareProgressEvent(
+        event="result",
+        stage=ProgressStage.COMPLETED,
+        message="Comparison ready.",
+        trace_id=trace_id,
+        retryable=False,
+    )
+    assert terminal.trace_id == trace_id
+    assert json.loads(terminal.model_dump_json())["trace_id"] == trace_id
+
+
+def test_feedback_request_and_response_validation() -> None:
+    trace_uuid = "0194b8c4-7f2a-7c10-9e42-4d8a7b6c1e20"
+    req = FeedbackRequest(
+        trace_id=UUID(trace_uuid),
+        score=1,
+        comment="  Exact Swiggy coupon matched!  ",
+    )
+    assert req.trace_id == UUID(trace_uuid)
+    assert req.score == 1
+    assert req.comment == "Exact Swiggy coupon matched!"
+
+    blank_comment = FeedbackRequest.model_validate(
+        {"trace_id": trace_uuid, "score": 0, "comment": "   "}
+    )
+    assert blank_comment.score == 0
+    assert blank_comment.comment is None
+
+    max_comment = FeedbackRequest.model_validate(
+        {"trace_id": trace_uuid, "score": 1, "comment": f"  {'x' * 500}  "}
+    )
+    assert max_comment.comment == "x" * 500
+
+    for bad_payload in (
+        {"trace_id": "not-a-uuid", "score": 1},
+        {"trace_id": "", "score": 1},
+        {"trace_id": trace_uuid, "score": 2},
+        {"trace_id": trace_uuid, "score": -1},
+        {"trace_id": trace_uuid, "score": True},
+        {"trace_id": trace_uuid, "score": False},
+        {"trace_id": trace_uuid, "score": "1"},
+        {"trace_id": trace_uuid, "score": 1, "comment": "x" * 501},
+        {"trace_id": trace_uuid, "score": 1, "unknown": "field"},
+    ):
+        with pytest.raises(ValidationError):
+            FeedbackRequest.model_validate(bad_payload)
+
+    resp = FeedbackResponse(feedback_id="0194b8c5-1102-7a00-8b1e-9c2d3e4f5a60")
+    assert resp.status == "recorded"
+    assert resp.feedback_id == "0194b8c5-1102-7a00-8b1e-9c2d3e4f5a60"
+    assert resp.model_dump(mode="json") == {
+        "status": "recorded",
+        "feedback_id": "0194b8c5-1102-7a00-8b1e-9c2d3e4f5a60",
+    }

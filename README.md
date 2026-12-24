@@ -89,6 +89,50 @@ Built-in REPL commands:
 | `ZOMATO_MCP_URL` | `https://mcp-server.zomato.com/mcp` | Override Zomato MCP endpoint |
 | `ZOMATO_REDIRECT_URI` | *(unset; uses loopback by default)* | Optional whitelisted OAuth redirect URI for Zomato |
 
+For optional LangSmith tracing variables (`LANGSMITH_*`), see [Observability (LangSmith)](#observability-langsmith) and `.env.example`.
+
+## Observability (LangSmith)
+
+`bhookh` supports opt-in, end-to-end tracing and Web PWA result feedback via **LangSmith** across `bhookh compare`, `bhookh chat`, and `bhookh serve`.
+
+### Opt-In & Fail-Fast Behavior
+
+- **Disabled by default (`LANGSMITH_TRACING=false`)**: Zero telemetry is sent, no LangSmith client is created, and any leftover/incomplete `LANGSMITH_*` variables are ignored.
+- **Fail-fast when enabled (`LANGSMITH_TRACING=true`)**: Startup validation checks `LANGSMITH_API_KEY`, `LANGSMITH_ENDPOINT`, `LANGSMITH_AGENT_ID`, `LANGSMITH_AGENT_ENVIRONMENT`, and legacy project-variable conflicts before running a comparison or starting the server. Runtime LangSmith outages are fault-isolated and never fail a comparison or corrupt `--json` output.
+
+### One-Time LangSmith UI Setup
+
+1. Sign in to LangSmith (APAC UI: `https://apac.smith.langchain.com`) and generate an API key.
+2. Create an agent named **`bhookh`** with environments **`local`** and **`production`** (`development` and `staging` are also supported).
+3. Add the following to your gitignored `.env` file:
+
+```dotenv
+LANGSMITH_TRACING=true
+LANGSMITH_API_KEY=<your-langsmith-api-key>
+LANGSMITH_ENDPOINT=https://apac.api.smith.langchain.com
+LANGSMITH_AGENT_ID=bhookh
+LANGSMITH_AGENT_ENVIRONMENT=local
+# LANGSMITH_WORKSPACE_ID=   # Optional; only needed for org-scoped multi-workspace keys
+```
+
+### Region Endpoints & Legacy Project-Variable Rule
+
+- **Regions**: Defaults to **APAC** (`https://apac.api.smith.langchain.com`). Override `LANGSMITH_ENDPOINT` for **US** (`https://api.smith.langchain.com`) or **EU** (`https://eu.api.smith.langchain.com`).
+- **No legacy project variables**: `bhookh` routes traces exclusively via LangSmith Agent Addressing (`LANGSMITH_AGENT_ID` + `LANGSMITH_AGENT_ENVIRONMENT`). Do **not** set `LANGSMITH_PROJECT`, `LANGCHAIN_PROJECT`, or `LANGCHAIN_SESSION` while `LANGSMITH_TRACING=true`—startup validation will fail fast if any of them are present.
+
+### Privacy-By-Default Redaction & Hide Flags
+
+- **Automatic regex redaction** runs before data leaves your machine across trace inputs, outputs, errors, metadata, and Web PWA feedback comments:
+  - **Redacted**: API keys (`GOOGLE_API_KEY`, `LANGSMITH_API_KEY`, `AIza*`, `lsv2_*`, `sk-*`), OAuth/refresh tokens, `Bearer`/`Authorization` headers, JWTs, OAuth URL `?code=...` params, Indian phone numbers, emails, street/flat/house/building address details, 6-digit Indian PIN codes, and high-precision GPS coordinates.
+  - **Preserved**: Delivery address labels (`Home`, `Work`), restaurant & dish names, coupon codes (e.g. `FLAT150`), numeric menu/restaurant IDs, itemized INR prices, and non-PII outcome metadata.
+- **Full-hide escape hatch**: Set `LANGSMITH_HIDE_INPUTS=true` and/or `LANGSMITH_HIDE_OUTPUTS=true` to replace trace inputs/outputs with `{}` while retaining trace structure, timings, tags, non-PII metadata, and error/metadata redaction.
+  - *Tradeoff*: Setting `LANGSMITH_HIDE_OUTPUTS=true` strips provider `usage_metadata` from LLM outputs, which suppresses automatic LLM token and cost attribution in LangSmith while enabled.
+
+### Session Threads & Web PWA Feedback
+
+- **Multi-turn & per-tab threads**: `bhookh chat` groups all turns in a REPL session under one shared LangSmith `thread_id`; `bhookh serve` persists a per-tab `session_id` in browser `sessionStorage` so comparisons in the same tab share a thread while separate tabs stay isolated.
+- **Web PWA thumbs up/down feedback**: When tracing is enabled, completed comparisons show a compact feedback bar (thumbs up/down + optional 500-character redacted comment) linked directly to that comparison's LangSmith trace via `POST /api/feedback`. When tracing is disabled, the feedback bar stays hidden and `POST /api/feedback` returns `503`.
+
 ## Development & Quality Gates
 
 ```bash

@@ -52,14 +52,17 @@ class _FakeGraph:
         self._updates = updates
         self._error = error
         self.received_state: dict[str, Any] | None = None
+        self.received_config: dict[str, Any] | None = None
 
     async def astream(
         self,
         state: dict[str, Any],
         *,
+        config: dict[str, Any] | None = None,
         stream_mode: str = "updates",
     ) -> AsyncIterator[dict[str, Any]]:
         self.received_state = state
+        self.received_config = config
         for chunk in self._updates:
             yield chunk
         if self._error is not None:
@@ -267,6 +270,10 @@ def test_compare_happy_path_streams_sse_with_exact_decimal_strings(
         "completed",
     ]
     result_payload = events[-1][1]["result"]
+    assert events[-1][1]["trace_id"] is None
+    assert "trace_id" not in result_payload
+    assert all(ev[1]["trace_id"] is None for ev in events[:-1])
+    assert fake_graph.received_config == {}
     assert "resolved_address_label" not in result_payload
     assert result_payload["resolved_addresses"]["swiggy"]["badge"] == "shantiniketan-4k"
     assert result_payload["resolved_addresses"]["swiggy"]["used_default"] is False

@@ -15,6 +15,7 @@ from bhookh.agent.state import ComparatorState
 from bhookh.auth.models import Platform
 from bhookh.config import BhookhSettings
 from bhookh.models.comparison import ComparisonResult, QueryIntent
+from bhookh.observability.tracing import ComparisonEntrypoint, comparison_tracing_context
 
 
 def _route_after_parse(state: ComparatorState) -> list[str]:
@@ -98,6 +99,8 @@ async def run_comparison(
     address_hint_override: str | None,
     model_name: str,
     settings: BhookhSettings,
+    entrypoint: ComparisonEntrypoint,
+    thread_id: str | None,
 ) -> ComparisonResult:
     """Execute the comparator workflow end-to-end for a single user query.
 
@@ -108,6 +111,8 @@ async def run_comparison(
         address_hint_override: Optional shared free-text address hint override.
         model_name: LLM model identifier string.
         settings: Runtime settings.
+        entrypoint: Origin entrypoint (``"cli"``, ``"chat"``, or ``"web"``).
+        thread_id: Optional session/thread correlation ID (``None`` generates a fresh UUIDv7).
 
     Returns:
         Synthesized ``ComparisonResult``.
@@ -119,16 +124,26 @@ async def run_comparison(
         model_name=model_name,
         settings=settings,
     )
-    final_state = await graph.ainvoke(
-        {
-            "raw_query": query,
-            "swiggy_address_id": swiggy_address_id,
-            "zomato_address_id": zomato_address_id,
-            "address_hint_override": address_hint_override,
-        }
-    )
-    result = final_state.get("result")
-    if not isinstance(result, ComparisonResult):
-        msg = "Comparator workflow did not produce a ComparisonResult."
-        raise RuntimeError(msg)
-    return result
+    has_address_override = bool(swiggy_address_id or zomato_address_id or address_hint_override)
+    with comparison_tracing_context(
+        settings=settings,
+        entrypoint=entrypoint,
+        model_name=model_name,
+        has_address_override=has_address_override,
+        thread_id=thread_id,
+    ) as handle:
+        final_state = await graph.ainvoke(
+            {
+                "raw_query": query,
+                "swiggy_address_id": swiggy_address_id,
+                "zomato_address_id": zomato_address_id,
+                "address_hint_override": address_hint_override,
+            },
+            config=handle.run_config,
+        )
+        result = final_state.get("result")
+        if not isinstance(result, ComparisonResult):
+            msg = "Comparator workflow did not produce a ComparisonResult."
+            raise RuntimeError(msg)
+        handle.record_outcome(result)
+        return result
