@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 from bhookh.agent.nodes import READ_ONLY_REFUSAL_MESSAGE
 from bhookh.auth.models import Platform
 from bhookh.cli.app import app
+from bhookh.config import BhookhSettings
 from bhookh.models.comparison import (
     ComparisonResult,
     CouponApplied,
@@ -101,10 +102,16 @@ def test_compare_cli_json_and_table_contract(monkeypatch: pytest.MonkeyPatch) ->
         zomato_address_id: str | None = None,
         address: str | None = None,
         model: str | None = None,
+        settings: BhookhSettings,
+        entrypoint: str,
+        thread_id: str | None,
     ) -> ComparisonResult:
+        del settings
         captured["swiggy_address_id"] = swiggy_address_id
         captured["zomato_address_id"] = zomato_address_id
         captured["address"] = address
+        assert entrypoint == "cli"
+        assert thread_id is None
         return _sample_result()
 
     monkeypatch.setattr("bhookh.cli.compare_cmd._execute_comparison", _fake_exec)
@@ -153,7 +160,11 @@ def test_compare_cli_read_only_refusal_contract(monkeypatch: pytest.MonkeyPatch)
         zomato_address_id: str | None = None,
         address: str | None = None,
         model: str | None = None,
+        settings: BhookhSettings,
+        entrypoint: str,
+        thread_id: str | None,
     ) -> ComparisonResult:
+        del swiggy_address_id, zomato_address_id, address, model, settings, entrypoint, thread_id
         return ComparisonResult(
             query=FoodQuery(raw_query=query, intent=QueryIntent.ORDER_ATTEMPT),
             read_only_refusal=READ_ONLY_REFUSAL_MESSAGE,
@@ -203,7 +214,20 @@ def test_compare_cli_renders_per_platform_resolved_addresses_with_badges_and_war
         zomato_address_id: str | None = None,
         address: str | None = None,
         model: str | None = None,
+        settings: BhookhSettings,
+        entrypoint: str,
+        thread_id: str | None,
     ) -> ComparisonResult:
+        del (
+            query,
+            swiggy_address_id,
+            zomato_address_id,
+            address,
+            model,
+            settings,
+            entrypoint,
+            thread_id,
+        )
         return sample
 
     monkeypatch.setattr("bhookh.cli.compare_cmd._execute_comparison", _fake_exec)
@@ -231,6 +255,8 @@ def test_chat_cli_address_subcommands_and_per_platform_flags(
 
     calls: list[dict[str, str | None]] = []
 
+    seen_thread_ids: list[str | None] = []
+
     async def _fake_exec(
         query: str,
         *,
@@ -238,7 +264,13 @@ def test_chat_cli_address_subcommands_and_per_platform_flags(
         zomato_address_id: str | None = None,
         address: str | None = None,
         model: str | None = None,
+        settings: BhookhSettings,
+        entrypoint: str,
+        thread_id: str | None,
     ) -> ComparisonResult:
+        del model, settings
+        assert entrypoint == "chat"
+        seen_thread_ids.append(thread_id)
         calls.append(
             {
                 "query": query,
@@ -321,6 +353,9 @@ def test_chat_cli_address_subcommands_and_per_platform_flags(
     assert sw_loc.badge in res.stdout
     assert "bhookh[sw:shantiniketan-4k,zm:belmondo-7m]>" in res.stdout
     assert "bhookh[hint:Work]>" in res.stdout
+    assert len(seen_thread_ids) == 4
+    assert len(set(seen_thread_ids)) == 1
+    assert seen_thread_ids[0] is not None
 
 
 def test_chat_cli_address_change_clears_pending_clarification_context(
@@ -335,7 +370,11 @@ def test_chat_cli_address_change_clears_pending_clarification_context(
         zomato_address_id: str | None = None,
         address: str | None = None,
         model: str | None = None,
+        settings: BhookhSettings,
+        entrypoint: str,
+        thread_id: str | None,
     ) -> ComparisonResult:
+        del swiggy_address_id, zomato_address_id, address, model, settings, entrypoint, thread_id
         queries.append(query)
         if len(queries) == 1:
             return ComparisonResult(
@@ -368,8 +407,6 @@ def test_compare_cli_flag_overrides_shell_and_dotenv_model(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    from bhookh.config import get_settings
-
     monkeypatch.delenv("MODEL", raising=False)
     (tmp_path / ".env").write_text("MODEL=dotenv:model\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
@@ -383,9 +420,13 @@ def test_compare_cli_flag_overrides_shell_and_dotenv_model(
         zomato_address_id: str | None = None,
         address: str | None = None,
         model: str | None = None,
+        settings: BhookhSettings,
+        entrypoint: str,
+        thread_id: str | None,
     ) -> ComparisonResult:
+        del query, swiggy_address_id, zomato_address_id, address, entrypoint, thread_id
         captured["cli_model"] = model
-        captured["env_model"] = get_settings().model
+        captured["env_model"] = settings.model
         return _sample_result()
 
     monkeypatch.setattr("bhookh.cli.compare_cmd._execute_comparison", _fake_exec)
@@ -520,7 +561,20 @@ def test_compare_cli_json_exposes_cart_url_or_null(monkeypatch: pytest.MonkeyPat
         zomato_address_id: str | None = None,
         address: str | None = None,
         model: str | None = None,
+        settings: BhookhSettings,
+        entrypoint: str,
+        thread_id: str | None,
     ) -> ComparisonResult:
+        del (
+            query,
+            swiggy_address_id,
+            zomato_address_id,
+            address,
+            model,
+            settings,
+            entrypoint,
+            thread_id,
+        )
         return _sample_result()
 
     monkeypatch.setattr("bhookh.cli.compare_cmd._execute_comparison", _fake_exec)
@@ -662,7 +716,20 @@ def test_compare_cli_renders_reconciliation_rows_and_json_fields(
         zomato_address_id: str | None = None,
         address: str | None = None,
         model: str | None = None,
+        settings: BhookhSettings,
+        entrypoint: str,
+        thread_id: str | None,
     ) -> ComparisonResult:
+        del (
+            query,
+            swiggy_address_id,
+            zomato_address_id,
+            address,
+            model,
+            settings,
+            entrypoint,
+            thread_id,
+        )
         return result
 
     monkeypatch.setattr("bhookh.cli.compare_cmd._execute_comparison", _fake_exec)
@@ -703,3 +770,54 @@ def test_render_comparison_result_requires_console() -> None:
 
     with pytest.raises(TypeError):
         inspect.signature(render_comparison_result).bind(_sample_result())
+
+
+def test_compare_and_chat_fail_fast_on_invalid_tracing_and_flush_on_exit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    flush_calls: list[float] = []
+    monkeypatch.setattr(
+        "bhookh.cli.compare_cmd.flush_tracing",
+        lambda timeout=5.0: flush_calls.append(timeout),
+    )
+
+    async def _fake_exec(
+        query: str,
+        *,
+        swiggy_address_id: str | None = None,
+        zomato_address_id: str | None = None,
+        address: str | None = None,
+        model: str | None = None,
+        settings: BhookhSettings,
+        entrypoint: str,
+        thread_id: str | None,
+    ) -> ComparisonResult:
+        del (
+            query,
+            swiggy_address_id,
+            zomato_address_id,
+            address,
+            model,
+            settings,
+            entrypoint,
+            thread_id,
+        )
+        return _sample_result()
+
+    monkeypatch.setattr("bhookh.cli.compare_cmd._execute_comparison", _fake_exec)
+
+    ok_res = runner.invoke(app, ["compare", "Chicken Biryani", "--json"])
+    assert ok_res.exit_code == 0
+    assert flush_calls == [5.0]
+
+    # Fail-fast on missing LANGSMITH_API_KEY when LANGSMITH_TRACING=true
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    bad_compare = runner.invoke(app, ["compare", "Chicken Biryani", "--json"])
+    assert bad_compare.exit_code == 1
+    assert "LANGSMITH_API_KEY" in bad_compare.stderr
+    assert bad_compare.stdout == ""
+
+    bad_chat = runner.invoke(app, ["chat"], input="/exit\n")
+    assert bad_chat.exit_code == 1
+    assert "LANGSMITH_API_KEY" in bad_chat.stderr
+    assert bad_chat.stdout == ""

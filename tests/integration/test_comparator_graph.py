@@ -164,6 +164,8 @@ async def test_us1_specific_dish_comparison_parallel_fanout() -> None:
             address_hint_override=None,
             model_name=settings.model,
             settings=settings,
+            entrypoint="cli",
+            thread_id=None,
         )
 
     assert res.read_only_refusal is None
@@ -201,6 +203,8 @@ async def test_us1_order_attempt_short_circuits_without_calling_platforms() -> N
             address_hint_override=None,
             model_name=settings.model,
             settings=settings,
+            entrypoint="cli",
+            thread_id=None,
         )
 
     assert called is False
@@ -292,6 +296,8 @@ async def test_us2_craving_discovery_filters_budget_dietary_and_labels_single_pl
             address_hint_override=None,
             model_name=settings.model,
             settings=settings,
+            entrypoint="cli",
+            thread_id=None,
         )
 
     # Paradise Biryani (cross-platform match) ranked first, then Swiggy Exclusive (single-platform)
@@ -324,6 +330,8 @@ async def test_us2_ambiguous_craving_triggers_clarification() -> None:
             address_hint_override=None,
             model_name=settings.model,
             settings=settings,
+            entrypoint="cli",
+            thread_id=None,
         )
     assert res.clarification_needed is True
     assert res.clarification_question is not None
@@ -383,6 +391,8 @@ async def test_us3_multi_item_meal_and_stockout_highlighting() -> None:
             address_hint_override=None,
             model_name=settings.model,
             settings=settings,
+            entrypoint="cli",
+            thread_id=None,
         )
     comp = res.comparisons[0]
     assert comp.cheaper_platform is None
@@ -428,6 +438,8 @@ async def test_us4_auth_required_degrades_gracefully_and_preserves_healthy_platf
             address_hint_override="Work",
             model_name=settings.model,
             settings=settings,
+            entrypoint="cli",
+            thread_id=None,
         )
 
     assert res.resolved_addresses[Platform.SWIGGY].display_name == "Work"
@@ -501,6 +513,8 @@ async def test_us4_ambiguous_address_returns_clarification_question() -> None:
             address_hint_override="Friends and Family",
             model_name=settings.model,
             settings=settings,
+            entrypoint="cli",
+            thread_id=None,
         )
 
     assert res.clarification_needed is True
@@ -564,6 +578,8 @@ async def test_us4_per_platform_resolved_addresses_tracked_separately() -> None:
             address_hint_override="Lodha Belmondo",
             model_name=settings.model,
             settings=settings,
+            entrypoint="cli",
+            thread_id=None,
         )
 
     assert res.resolved_addresses[Platform.SWIGGY].display_name == "Home — Lodha Belmondo"
@@ -651,6 +667,8 @@ async def test_us4_taskgroup_exception_group_surfaces_root_cause_in_graph() -> N
             address_hint_override=None,
             model_name=settings.model,
             settings=settings,
+            entrypoint="cli",
+            thread_id=None,
         )
 
     comp = res.comparisons[0]
@@ -712,6 +730,8 @@ async def test_cart_urls_propagate_for_both_platforms_in_specific_dish_compariso
             address_hint_override=None,
             model_name=settings.model,
             settings=settings,
+            entrypoint="cli",
+            thread_id=None,
         )
 
     comp = res.comparisons[0]
@@ -777,6 +797,8 @@ async def test_cart_urls_handle_single_platform_and_craving_discovery_gracefully
             address_hint_override=None,
             model_name=settings.model,
             settings=settings,
+            entrypoint="cli",
+            thread_id=None,
         )
 
     assert len(res.comparisons) == 2
@@ -839,6 +861,8 @@ async def test_wrapped_http_429_rate_limit_isolates_fault_and_surfaces_clear_mes
             address_hint_override=None,
             model_name=settings.model,
             settings=settings,
+            entrypoint="cli",
+            thread_id=None,
         )
 
     comp = res.comparisons[0]
@@ -1199,6 +1223,8 @@ async def test_per_platform_address_ids_precedence_and_partial_selection() -> No
             address_hint_override=None,
             model_name=settings.model,
             settings=settings,
+            entrypoint="cli",
+            thread_id=None,
         )
     assert seen[Platform.SWIGGY] == ("sw-explicit-1", "InQueryHint")
     assert seen[Platform.ZOMATO] == (None, "InQueryHint")
@@ -1219,6 +1245,8 @@ async def test_per_platform_address_ids_precedence_and_partial_selection() -> No
             address_hint_override="CustomHint",
             model_name=settings.model,
             settings=settings,
+            entrypoint="cli",
+            thread_id=None,
         )
     assert seen[Platform.SWIGGY] == ("sw-explicit-1", "CustomHint")
     assert seen[Platform.ZOMATO] == ("zm-explicit-2", "CustomHint")
@@ -1361,6 +1389,8 @@ async def test_stale_explicit_id_preserves_healthy_sibling_quote_in_graph() -> N
             address_hint_override=None,
             model_name=settings.model,
             settings=settings,
+            entrypoint="cli",
+            thread_id=None,
         )
 
     assert res.clarification_needed is True

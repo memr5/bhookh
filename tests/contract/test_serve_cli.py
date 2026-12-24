@@ -53,3 +53,15 @@ def test_serve_command_forwards_custom_host_port_and_model(monkeypatch) -> None:
     _, kwargs = mock_run.call_args
     assert kwargs["host"] == "192.168.1.10"
     assert kwargs["port"] == 9000
+
+
+def test_serve_command_fails_fast_on_invalid_langsmith_configuration(monkeypatch) -> None:
+    mock_run = MagicMock()
+    monkeypatch.setattr("bhookh.cli.serve_cmd.uvicorn.run", mock_run)
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+
+    result = runner.invoke(app, ["serve"])
+    assert result.exit_code == 1
+    assert "LANGSMITH_API_KEY" in result.stderr
+    assert result.stdout == ""
+    mock_run.assert_not_called()

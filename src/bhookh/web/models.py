@@ -5,7 +5,8 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from enum import StrEnum
-from typing import Literal
+from typing import Any, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -71,6 +72,7 @@ class CompareRequest(BaseModel):
         addresses: Optional explicit per-platform saved address selectors.
         address_hint: Optional cross-platform free-text address selector or hint.
         prior_context: Optional prior query carried forward from a clarification prompt.
+        session_id: Optional per-tab browser session identifier for trace thread grouping.
         filters: Optional quick-filter constraints.
     """
 
@@ -80,6 +82,7 @@ class CompareRequest(BaseModel):
     addresses: PlatformAddressSelection = Field(default_factory=PlatformAddressSelection)
     address_hint: str | None = None
     prior_context: str | None = None
+    session_id: str | None = Field(default=None, max_length=128)
     filters: CompareFilters = Field(default_factory=CompareFilters)
 
     @field_validator("query")
@@ -91,11 +94,11 @@ class CompareRequest(BaseModel):
             raise ValueError(msg)
         return cleaned
 
-    @field_validator("address_hint", "prior_context")
+    @field_validator("address_hint", "prior_context", "session_id", mode="before")
     @classmethod
-    def _trim_optional_text(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
+    def _trim_optional_text(cls, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
         cleaned = value.strip()
         return cleaned or None
 
@@ -121,6 +124,8 @@ class CompareProgressEvent(BaseModel):
         platform: Optional platform associated with a progress update.
         platform_status: Optional status reported when a platform node completes.
         result: Final ``ComparisonResult`` populated only when ``event == "result"``.
+        trace_id: Root LangSmith trace UUID populated only on terminal ``result`` events
+            when tracing is enabled.
         retryable: Whether the UI should offer one-tap retry on failure.
     """
 
@@ -130,7 +135,52 @@ class CompareProgressEvent(BaseModel):
     platform: Platform | None = None
     platform_status: PlatformQuoteStatus | None = None
     result: ComparisonResult | None = None
+    trace_id: str | None = None
     retryable: bool = True
+
+
+class FeedbackRequest(BaseModel):
+    """Request body for ``POST /api/feedback``.
+
+    Attributes:
+        trace_id: Root comparison trace UUID returned in the terminal SSE ``result`` frame.
+        score: Binary rating (``1`` for thumbs up, ``0`` for thumbs down).
+        comment: Optional short user comment (trimmed, max 500 chars after trimming).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    trace_id: UUID
+    score: Literal[0, 1]
+    comment: str | None = Field(default=None, max_length=500)
+
+    @field_validator("score", mode="before")
+    @classmethod
+    def _reject_non_int_score(cls, value: Any) -> Any:
+        if isinstance(value, bool) or not isinstance(value, int):
+            msg = "Score must be an integer (0 or 1)."
+            raise ValueError(msg)
+        return value
+
+    @field_validator("comment", mode="before")
+    @classmethod
+    def _trim_comment(cls, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        cleaned = value.strip()
+        return cleaned or None
+
+
+class FeedbackResponse(BaseModel):
+    """Response body for ``POST /api/feedback``.
+
+    Attributes:
+        status: Confirmation discriminator (always ``"recorded"``).
+        feedback_id: Feedback record identifier returned by LangSmith.
+    """
+
+    status: Literal["recorded"] = "recorded"
+    feedback_id: str
 
 
 class PlatformStatusSummary(BaseModel):
