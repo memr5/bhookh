@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" width="1200" height="360" role="img" aria-label="Bhookh — Cross-platform Swiggy Food vs Zomato live cart price comparator">
+  <defs>
+    <linearGradient id="bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E1714"/>
+      <stop offset="50%" stop-color="#291B14"/>
+      <stop offset="100%" stop-color="#1A1412"/>
+    </linearGradient>
+    <radialGradient id="warm-glow" cx="50%" cy="38%" r="46%">
+      <stop offset="0%" stop-color="#E85D2A" stop-opacity="0.20"/>
+      <stop offset="55%" stop-color="#F59E0B" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#1E1714" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="swiggy-glow" cx="14%" cy="85%" r="32%">
+      <stop offset="0%" stop-color="#FC8019" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#FC8019" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="zomato-glow" cx="86%" cy="85%" r="32%">
+      <stop offset="0%" stop-color="#E23744" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#E23744" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dot-grid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#FFF4E8" fill-opacity="0.06"/>
+    </pattern>
+  </defs>
+
+  <!-- Card Background -->
+  <rect x="0.75" y="0.75" width="1198.5" height="358.5" rx="24" fill="url(#bg-grad)" stroke="#3D312A" stroke-width="1.5"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="358.5" rx="24" fill="url(#dot-grid)"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="358.5" rx="24" fill="url(#warm-glow)"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="358.5" rx="24" fill="url(#swiggy-glow)"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="358.5" rx="24" fill="url(#zomato-glow)"/>
+
+  <!-- Top accent hairlines -->
+  <rect x="460" y="18" width="134" height="3" rx="1.5" fill="#FC8019" opacity="0.85"/>
+  <rect x="606" y="18" width="134" height="3" rx="1.5" fill="#E23744" opacity="0.85"/>
+
+  <!-- Canonical Bhookh Bowl Smile Wordmark (384x130 scaled 1.35x -> 518.4x175.5) -->
+  <g transform="translate(341, 44) scale(1.35)">
+    <!-- B -->
+    <path fill="#FFF4E8" fill-rule="evenodd" d="M 22 30 H 54 C 68 30 75 37 75 48 C 75 56 70 61 63 63 C 73 65 79 72 79 81 C 79 93 70 100 55 100 H 22 C 19 100 17 98 17 95 V 35 C 17 32 19 30 22 30 Z M 35 44 V 57 H 51 C 56 57 59 54 59 50.5 C 59 47 56 44 51 44 H 35 Z M 35 70 V 86 H 53 C 58 86 62 83 62 78 C 62 73 58 70 53 70 H 35 Z"/>
+    <!-- h -->
+    <path fill="#FFF4E8" d="M 94 28 C 94 25 96 23 99 23 H 105 C 108 23 110 25 110 28 V 54 C 114 49 121 46 128 46 C 141 46 148 54 148 68 V 95 C 148 98 146 100 143 100 H 137 C 134 100 132 98 132 95 V 70 C 132 63 128 59 122 59 C 115 59 110 64 110 72 V 95 C 110 98 108 100 105 100 H 99 C 96 100 94 98 94 95 V 28 Z"/>
+    <!-- Saffron Steam Curls -->
+    <path d="M 183 30 C 179 25 187 20 183 14" fill="none" stroke="#F59E0B" stroke-width="4.2" stroke-linecap="round"/>
+    <path d="M 205 28 C 201 23 209 18 205 12" fill="none" stroke="#F59E0B" stroke-width="4.2" stroke-linecap="round"/>
+    <!-- Left Eye (o) -->
+    <circle cx="174" cy="54" r="16" fill="#FFF4E8"/>
+    <circle cx="174" cy="54" r="10.8" fill="#2B1B14"/>
+    <circle cx="174" cy="54" r="8.8" fill="#FFF9F3"/>
+    <circle cx="176" cy="53" r="4.3" fill="#1A100B"/>
+    <circle cx="177.5" cy="51.2" r="1.4" fill="#FFFFFF"/>
+    <!-- Right Eye (o) -->
+    <circle cx="216" cy="54" r="16" fill="#FFF4E8"/>
+    <circle cx="216" cy="54" r="10.8" fill="#2B1B14"/>
+    <circle cx="216" cy="54" r="8.8" fill="#FFF9F3"/>
+    <circle cx="214" cy="53" r="4.3" fill="#1A100B"/>
+    <circle cx="215.5" cy="51.2" r="1.4" fill="#FFFFFF"/>
+    <!-- Terracotta Bowl Smile -->
+    <path d="M 159 77 H 231 C 231 99 216 109 195 109 C 174 109 159 99 159 77 Z" fill="#E85D2A"/>
+    <path d="M 182 108 H 208 C 208 112.5 205 114 202 114 H 188 C 185 114 182 112.5 182 108 Z" fill="#C94518"/>
+    <path d="M 171 84 Q 195 91 219 84" fill="none" stroke="#FFF4E6" stroke-width="3.2" stroke-linecap="round" opacity="0.9"/>
+    <!-- k -->
+    <path fill="#FFF4E8" d="M 248 28 C 248 25 250 23 253 23 H 259 C 262 23 264 25 264 28 V 68 L 281 49 C 283 47 285 46 288 46 H 295 C 298 46 299 49 297 52 L 278 72 L 299 95 C 301 97 300 100 296 100 H 289 C 286 100 284 99 282 97 L 264 76 V 95 C 264 98 262 100 259 100 H 253 C 250 100 248 98 248 95 V 28 Z"/>
+    <!-- h -->
+    <path fill="#FFF4E8" d="M 310 28 C 310 25 312 23 315 23 H 321 C 324 23 326 25 326 28 V 54 C 330 49 337 46 344 46 C 357 46 364 54 364 68 V 95 C 364 98 362 100 359 100 H 353 C 350 100 348 98 348 95 V 70 C 348 63 344 59 338 59 C 331 59 326 64 326 72 V 95 C 326 98 324 100 321 100 H 315 C 312 100 310 98 310 95 V 28 Z"/>
+  </g>
+
+  <!-- Subtitle -->
+  <text x="600" y="246" text-anchor="middle" fill="#D4C8BC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="22" font-weight="500" letter-spacing="0.2">
+    Live landed-price food delivery comparator for Swiggy Food &amp; Zomato
+  </text>
+
+  <!-- Feature Pills (Total width 714px, centered at x=243..957) -->
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600">
+    <!-- Pill 1: Swiggy vs Zomato -->
+    <rect x="243" y="280" width="196" height="36" rx="18" fill="#2A211D" stroke="#453831" stroke-width="1"/>
+    <circle cx="265" cy="298" r="5" fill="#FC8019"/>
+    <text x="341" y="303" text-anchor="middle" fill="#F5EDE4">Swiggy  vs  Zomato</text>
+    <circle cx="417" cy="298" r="5" fill="#E23744"/>
+
+    <!-- Pill 2: Official MCP -->
+    <rect x="453" y="280" width="144" height="36" rx="18" fill="#2A211D" stroke="#453831" stroke-width="1"/>
+    <text x="525" y="303" text-anchor="middle" fill="#F5EDE4">Official MCP</text>
+
+    <!-- Pill 3: LangGraph Agent -->
+    <rect x="611" y="280" width="168" height="36" rx="18" fill="#2A211D" stroke="#453831" stroke-width="1"/>
+    <text x="695" y="303" text-anchor="middle" fill="#F5EDE4">LangGraph Agent</text>
+
+    <!-- Pill 4: Read-Only Safe -->
+    <rect x="793" y="280" width="164" height="36" rx="18" fill="#132A21" stroke="#225E47" stroke-width="1"/>
+    <circle cx="815" cy="298" r="4.5" fill="#22A874"/>
+    <text x="883" y="303" text-anchor="middle" fill="#7CE8BC">Read-Only Safe</text>
+  </g>
+</svg>
