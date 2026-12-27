@@ -9,6 +9,7 @@
 </p>
 
 <p>
+  <a href="https://github.com/memr5/bhookh/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/memr5/bhookh/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status"></a>
   <img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.12+">
   <img src="https://img.shields.io/badge/Orchestration-LangGraph-1C3C3C?style=flat-square&logo=langchain&logoColor=white" alt="LangGraph">
   <img src="https://img.shields.io/badge/Protocol-MCP_Streamable_HTTP-E85D2A?style=flat-square" alt="MCP Streamable HTTP">
