@@ -12,7 +12,7 @@ runner = CliRunner()
 
 
 def test_serve_command_help_lists_expected_options() -> None:
-    result = runner.invoke(app, ["serve", "--help"])
+    result = runner.invoke(app, ["serve", "--help"], env={"NO_COLOR": "1", "TERM": "dumb"})
     assert result.exit_code == 0
     assert "--host" in result.stdout
     assert "--port" in result.stdout
