@@ -15,6 +15,7 @@
   <img src="https://img.shields.io/badge/Safety-Read--Only_Enforced-158057?style=flat-square" alt="Read-Only Safe">
   <img src="https://img.shields.io/badge/Package_Manager-uv-DE5FE9?style=flat-square&logo=uv&logoColor=white" alt="uv">
   <img src="https://img.shields.io/badge/Code_Style-Ruff-D7FF64?style=flat-square&logo=ruff&logoColor=black" alt="Ruff">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue?style=flat-square" alt="Apache 2.0 License"></a>
 </p>
 
 <p>
@@ -277,6 +278,12 @@ uv run ruff format --check src tests
 uv run ty check
 uv run pydoclint src
 ```
+
+---
+
+## License
+
+Copyright 2026 Meet Ranoliya. Licensed under the [Apache License, Version 2.0](LICENSE).
 
 ---
 
