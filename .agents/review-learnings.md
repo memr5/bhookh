@@ -28,6 +28,10 @@ reviewers read this file so the same mistake is never repeated twice.
 - **Context**: `bhookh` auto-loads `.env` from CWD and reads tokens from `~/.config/bhookh/tokens.json`.
 - **Rule**: All automated tests must remain strictly offline-safe and isolated from local `.env` and token files (use fixtures / `tmp_path`, unless explicitly marked `use_real_dotenv`).
 
+### 5. Construct Synthetic Secret-Shaped Fixtures Dynamically in Tests (2026-12-28)
+- **Context**: Redaction tests in `tests/unit/test_observability_anonymizer.py` and `tests/unit/test_web_streaming.py` test scrubbing of provider-formatted tokens (`lsv2_pt_*`, `AIza*`, `sk-*`).
+- **Rule**: Never hardcode single string literals matching real provider token regexes (e.g., `lsv2_pt_<32 hex>_<10 hex>`, `AIza...`); assemble synthetic test tokens via string concatenation (e.g., `"lsv2_pt_" + "0" * 32 + "_" + "0" * 10`) so GitHub Secret Scanning does not raise false-positive alerts.
+
 ---
 
 ## Entry Template
