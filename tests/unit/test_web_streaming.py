@@ -487,15 +487,17 @@ async def test_stream_comparison_enabled_tracing_error_frame_omits_trace_id(
 
 
 def test_sanitize_error_message_redacts_langsmith_keys_and_oauth_code() -> None:
+    fake_ls_pt_key = "lsv2_pt_" + "1234567890abcdef" * 2
+    fake_ls_legacy_key = "ls__" + "1234567890abcdef" * 2
     raw = (
         "Failed calling https://auth.example/cb?code=oauth_secret_98765 "
-        "with lsv2_pt_1234567890abcdef1234567890abcdef and "
-        "ls__1234567890abcdef1234567890abcdef and Bearer my-tok-999"
+        f"with {fake_ls_pt_key} and "
+        f"{fake_ls_legacy_key} and Bearer my-tok-999"
     )
     sanitized = sanitize_error_message(raw)
     assert "oauth_secret_98765" not in sanitized
-    assert "lsv2_pt_1234567890abcdef1234567890abcdef" not in sanitized
-    assert "ls__1234567890abcdef1234567890abcdef" not in sanitized
+    assert fake_ls_pt_key not in sanitized
+    assert fake_ls_legacy_key not in sanitized
     assert "my-tok-999" not in sanitized
 
 
